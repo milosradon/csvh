@@ -30,7 +30,7 @@ v2 changes this:
 
 ```
 .csvh/
-  tables.json                         # name -> {path, key, storage, apply_mode, keep_originals}
+  tables.json                         # name -> {path, key, storage, keep_originals}
   patches/<table>/<ts>-<hash>-<label>.json  # patch manifests (see 5)
   patches/<table>/<ts>-<hash>-<label>.keys.csv   # key set, only for partial patches
   originals/<table>/...               # only if keep_originals
@@ -71,7 +71,7 @@ A later "rewrite history" feature can copy the history, change a constant, and r
 | table | shard count and hash function (sharded) | changing them moves every row |
 | table | column set | a header change makes every line differ in git's diff |
 
-These can be changed in an ordinary commit: path (`csvh mv`), `apply_mode`, `keep_originals`, and of course the rows.
+These can be changed in an ordinary commit: path (`csvh mv`), `keep_originals`, and of course the rows.
 
 Fallback cases that are now errors:
 - no git repo (standalone mode creates one anyway),
@@ -82,37 +82,37 @@ Fallback cases that are now errors:
 
 Merges: if `git merge-file` reports a conflict, the key-aware 3-way merge decides (layer 1). Only real per-cell conflicts are reported.
 
-### 5. Patches
-**Format.** A csv with the key columns, the columns it changes (a column that isn't in the file is left untouched), and an optional `_op` column. `_op` is `upsert` (the default), `insert` (fails if the key exists), `update` (fails if the key is missing) or `delete`. The name `_op` can be configured if a table already has such a column.
+### 5. Deliveries: patches and snapshots
+There are three kinds of delivery. All of them read a csv file (`--file F`, or `--file -` for stdin, in which case provenance records `stdin`). The command states the intent; the file content never has to be interpreted.
 
-**Apply.** `csvh apply -t T patch.csv --upsert|--snapshot [-m msg]`
-- `--upsert` works row by row as above. Rows that aren't in the file stay untouched.
-- `--snapshot` makes the file the new full table. Rows that aren't in it are deleted.
-- The mode comes from the flag, or from the table's `apply_mode`. If there is neither, csvh refuses.
-- **Each apply is exactly one commit.** It contains the table change and the manifest and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `apply supplier.csv (upsert): +12 -0 ~40`. Because each commit holds one apply, every manifest can be rebuilt from the table state of its own commit. Two applies in one commit could touch the same keys, and then the first one could no longer be rebuilt.
-- **`--dry`** (for `apply` and every row command) runs all checks: the patch format, the key rules (`insert`/`update`), the constants and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no manifest, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
-- **Apply needs a clean table:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Commit or discard hand edits first.
+| Command | File content | Meaning |
+|---|---|---|
+| `csvh apply -t T --file F` | key columns, some other columns, optional `_op` per row | patch with mixed operations |
+| `csvh insert\|update\|upsert\|delete -t T --file F` | the same without `_op` | patch with one operation for every row |
+| `csvh snapshot -t T --file F` | exactly the table's columns, no `_op` | replace the whole table |
 
-**Row operations are deliveries from a file.** Every row command takes its rows from a csv file. There are no `col=value` rows on the command line. Each command is a short form of `apply`, with `_op` forced to the same value for every row. Like `apply`, it records a manifest and makes one commit:
+**Patch format.** A patch has the key columns, the columns it changes (a column that isn't in the file is left untouched), and for `apply` an optional `_op` column:
+- `upsert` (the default): insert or update.
+- `insert`: fails if the key exists. `append` is an alias of the `insert` command. Physical row order means nothing in history, so "at the end" has no meaning there. v1's deferred key check is dropped, because a patch with duplicate keys is invalid.
+- `update`: fails if the key is missing; only the patch's columns change.
+- `delete`: only the key columns are needed.
 
-| Command | Meaning |
-|---|---|
-| `csvh insert -t T --file rows.csv` | `_op=insert`: fails if a key exists |
-| `csvh update -t T --file rows.csv` | `_op=update`: fails if a key is missing; only the file's columns change |
-| `csvh upsert -t T --file rows.csv` | `_op=upsert` |
-| `csvh delete -t T --file keys.csv` | `_op=delete`: the file only needs the key columns |
-| `csvh append -t T --file rows.csv` | alias of `insert` |
+The row commands reject a file with an `_op` column; mixed operations belong in `apply`. The name `_op` can be configured if a table already has such a column.
 
-- `--file` is required. `--file -` reads from stdin, so the commands work in pipes; provenance then records `stdin` as the file name.
-- A file given to a row command must not have an `_op` column. Mixed operations belong in `csvh apply`.
-- **`append` is an alias of `insert`.** Physical row order means nothing in history, so "at the end" has no meaning there. The v1 behaviour of skipping the key check at first is dropped, because a patch with duplicate keys is invalid.
+**Snapshot.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
+
+**Rules for every delivery.**
+- **Exactly one commit.** It contains the table change and the manifest and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every manifest can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
+- **A clean table is required:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Commit or discard hand edits first.
+- **`--dry`** runs all checks: the file format, the key rules (`insert`/`update`), the fixed properties and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no manifest, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
 - **Hand edits stay possible.** You edit the csv and commit it with git. Such commits have no manifest, and the cascade shows them as derived patches.
 
-**Manifest instead of a stored copy.** For an upsert, the received rows equal the resulting table restricted to the patch's keys and columns. The manifest therefore stores only:
-- mode, column list, key set (`all`, or a `.keys.csv`), deleted keys,
-- provenance: the hash of the original bytes, file name, received time, and an optional label.
+**Manifest instead of a stored copy.** Every delivery is fully determined by the table state of its own commit plus a small manifest:
+- **Patch:** the received rows equal the resulting table restricted to the patch's keys and columns. The manifest stores the command (`apply` or the row operation), the column list, the key set (`all`, or a `.keys.csv`), the `_op` per key where it varies, and the deleted keys.
+- **Snapshot:** the resulting table *is* the delivered file. The manifest stores only `snapshot`; the deleted keys follow from the parent commit.
+- **Always:** provenance, i.e. the hash of the original bytes, file name, received time, and an optional label.
 
-An identical full copy costs only the manifest. `csvh patch show <manifest>` rebuilds the received patch from the commit that applied it. `keep_originals = true` also stores the original bytes, for strict audits.
+A full copy delivered as an upsert or a snapshot costs only the manifest. `csvh patch show <manifest>` rebuilds the received patch from the commit that applied it. `keep_originals = true` also stores the original bytes, for strict audits.
 
 **Manifest names.** Names look like `<UTC timestamp>-<first 6 hex of the sha256 of the original bytes>-<label>`, e.g. `20261212T153000Z-3fa9c1-supplier.json`. Deliveries received on parallel branches can't collide, and sorting by name gives the order they were received in. The cascade order itself always comes from the commit history, not from the names.
 
@@ -126,7 +126,6 @@ An identical full copy costs only the manifest. `csvh patch show <manifest>` reb
 | Option | Values (default first) |
 |---|---|
 | `storage` | `file` (tracked csv with filters) · `sharded` |
-| `apply_mode` | none (flag required) · `upsert` · `snapshot` |
 | `keep_originals` | `false` · `true` |
 
 **`sharded` storage.** The canonical table is split by key hash into `.csvh/data/<table>/<shard>.csv`, which git tracks. The working csv is gitignored. `csvh stage -t T` takes the place of `git add`: it splits the working csv into shards and stages them. `csvh checkout -t T` writes the working csv from the shards, and a post-checkout/post-merge hook installed by `csvh install` runs it automatically. A commit only stores the shards that changed, so delta compression keeps working and no single file grows past host limits. Diff and merge run per shard. The storage mode is fixed (see 4b), so converting a table needs the future history-rewrite feature. Git LFS is not supported, because it breaks deltas and gets in the way of the clean filter.
@@ -195,8 +194,9 @@ Commands that act on one table take `-t/--table` (default: the only table). Ever
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
-| deliveries | `csvh apply -t T <file> --upsert\|--snapshot [--dry [--summary]] [-m]` | general patch, `_op` per row; one commit |
-| | `csvh insert\|update\|upsert\|delete -t T --file F [--dry [--summary]] [-m]` | the same with one fixed operation; `append` is an alias of `insert` |
+| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m]` | patch, `_op` per row; one commit |
+| | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | patch with one fixed operation; `append` is an alias of `insert` |
+| | `csvh snapshot -t T --file F [same options]` | replace the whole table |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
 | | `csvh stage -t T` | sharded only: the replacement for `git add` |
 | | `csvh checkout -t T` | sharded only: rebuild the working csv from the shards |
@@ -222,7 +222,7 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the patch and manifest model, squash, merge3, and the layer test. Pure library, fully unit-tested.
 2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `diff`, `log`, `compare`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
-4. **Patches:** `apply` (one commit per apply), the row commands (`--file`), manifests, `patch show` / `derive`, `log --patches`, `squash`; the manifest part of `check`.
+4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), manifests, `patch show` / `derive`, `log --patches`, `squash`; the manifest part of `check`.
 5. **Merge driver:** 3-way merge by key, with a conflict format.
 6. **Sharded storage**: shards, `stage`, `checkout`, and the hooks.
 7. Update CLAUDE.md and README.

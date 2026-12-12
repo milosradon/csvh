@@ -43,6 +43,6 @@ Each row operation is a delivery: it reads its rows from a csv file (`--file`) a
 * Diffing two commits
 * Comparing two histories
 * Several tables per repository
-* Patches as csv tables (apply as upsert or snapshot, cascade, squash, verify)
+* Deliveries as csv files: patches (apply, or one row operation) and snapshots (replace the whole table); cascade, squash, check
  
 
