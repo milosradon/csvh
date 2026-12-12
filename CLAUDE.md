@@ -16,11 +16,13 @@ csvh is supposed to integrate well in git repositories. If that is not possible,
 
 # Developer details
 
+Terms (see the glossary in docs/plan.md): change set = csv format of changes; delivery = applying an incoming file as one commit; delivery record = its json in .csvh/deliveries; delivered vs effective change set = what a delivery contained vs what actually changed.
+
 The full design is in docs/plan.md; follow it.
 
 * The history is the git history of the surrounding git repository. csvh hooks into git through .gitattributes: a clean filter stores the table in canonical form, a diff driver shows row diffs, and a merge driver merges by key. `csvh install` registers the drivers once per clone.
 * Without a surrounding git repository, csvh keeps its own git repository in .csvh/git.
-* The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), patch manifests, and shards of large tables.
+* The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), delivery records, and shards of large tables.
 * Several tables per repository. A table's name, key columns, column set and storage mode (file or sharded) are fixed at creation; changing them is an error until a history-rewrite feature exists. Cell values must not contain newlines.
 * Canonical form: columns sorted by name, rows sorted by key. Diffs come from git's line diff of the canonical blobs, which csvh pairs into row changes.
 * Architecture: one package `csvh` with one subpackage per layer (csvio, algebra, gitx, store, domain, workflows, entry). Imports only go downward; tests/test_layers.py enforces this.
@@ -34,7 +36,7 @@ The full design is in docs/plan.md; follow it.
 * row upsert
 * row delete
 
-Each row operation is a delivery: it reads its rows from a csv file (`--file`) and is applied as a patch, with a manifest and exactly one commit. append is an alias of insert, because row order carries no meaning.
+Each row operation is a delivery: it reads a change set from a csv file (`--file`) and is applied with a delivery record as exactly one commit. append is an alias of insert, because row order carries no meaning.
 
 
 # Further features
@@ -43,6 +45,7 @@ Each row operation is a delivery: it reads its rows from a csv file (`--file`) a
 * Diffing two commits
 * Comparing two histories
 * Several tables per repository
-* Deliveries as csv files: patches (apply, or one row operation) and snapshots (replace the whole table); cascade, squash, check
+* Deliveries as csv files: change sets (apply, or one row operation) and snapshots (replace the whole table)
+* Views of the history: table at a state, commit log, diff as text/csv/json, delivered change sets, row history (trace), timeline of row versions, check
  
 

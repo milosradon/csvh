@@ -8,8 +8,19 @@ v1 (commit `4e7b1da`) keeps a separate history in a bare git repo in `.csvh/`, w
 v2 changes this:
 - **One history, the outer git repo.** csvh becomes a layer on top of git. It has its own git repo only when no outer repo exists.
 - **Several tables per repo.** Table names and keys are part of the history.
-- **Patches as csv tables.** You can apply them, derive them from history, list them as a cascade, and squash them. Received patches keep their provenance without being stored again.
+- **Deliveries and change sets as csv tables.** Deliveries are applied as one commit each and keep their provenance without being stored again. Every commit's effective change can be shown as a change set, and the history can be viewed per row, per point in time, or as a timeline.
 - **Large tables.** Streaming algorithms, and optional sharded storage.
+
+## Glossary
+| Term | Meaning |
+|---|---|
+| **change set** | csv format describing changes: key columns, the changed columns, optional `_op` per row |
+| **delivery** | the event of applying an incoming file (`apply`, a row command, or `snapshot`) as one commit, with provenance; either a *change-set delivery* or a *snapshot delivery* |
+| **delivery record** | the small json in `.csvh/deliveries/` that makes a delivery rebuildable and holds its provenance |
+| **delivered change set** | what a delivery contained, including rows that changed nothing |
+| **effective change set** | what actually changed in the table between two states |
+
+Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. That is one delivery. Its delivered change set has 10,000 rows, and its effective change set has 40.
 
 ## Decisions
 
@@ -25,14 +36,14 @@ v2 changes this:
 ### 2. `.csvh/` is a tracked directory of metadata
 - **Location.** There is one `.csvh/` per repository, at the root of the work tree: the outer repo's top level, or the directory where `csvh init` ran in standalone mode. csvh finds it by walking up from the current directory.
 - **Working files.** A table's working csv sits wherever the user keeps it inside the work tree. Its path is recorded in `tables.json`, relative to the root.
-  - `file` storage: the working csv *is* the tracked file. Its blob holds the canonical form, through the clean filter. Row commands and editors change it in place, in the user's order. A `git checkout` writes the canonical order back.
+  - `file` storage: the working csv *is* the tracked file. Its blob holds the canonical form, through the clean filter. Editors and other tools change it in place, in the user's order; deliveries rewrite it in canonical order. A `git checkout` writes the canonical order back.
   - `sharded` storage: the working csv is at the same path but gitignored. Shards are the tracked form, and csvh writes the working csv from them.
 
 ```
 .csvh/
   tables.json                         # name -> {path, key, storage, keep_originals}
-  patches/<table>/<ts>-<hash>-<label>.json  # patch manifests (see 5)
-  patches/<table>/<ts>-<hash>-<label>.keys.csv   # key set, only for partial patches
+  deliveries/<table>/<ts>-<hash>-<label>.json      # delivery records (see 5)
+  deliveries/<table>/<ts>-<hash>-<label>.keys.csv  # key set, only for partial deliveries
   originals/<table>/...               # only if keep_originals
   data/<table>/<shard>.csv            # only for storage = sharded
   git/                                # only standalone; gitignored by its own .gitignore
@@ -47,7 +58,7 @@ v2 changes this:
 - The key is fixed (see 4b). Changing it would re-sort the table and needs the future history-rewrite feature.
 
 ### 4. Streaming core, so large tables work
-- Apply, squash and `check` are merge-joins over key-sorted streams and use constant memory.
+- Deliveries, `check`, `trace` and `timeline` are merge-joins over key-sorted streams and use constant memory.
 - The working files are not sorted. csvh canonicalizes them with an external sort: sorted runs in temp files, then `heapq.merge`. Below a size threshold it sorts in memory.
 - Key uniqueness is checked during the same pass.
 
@@ -55,7 +66,7 @@ v2 changes this:
 Canonical blobs are sorted by key, so git's line diff of two canonical blobs is already aligned by key. csvh uses git for diffing and adds only the step that interprets rows:
 - **Skip by hash.** Tables and shards with the same blob id are equal, and git's tree diff (`git diff --raw A B -- <paths>`) finds changed tables and shards without reading any contents. With sharded storage only the changed shards are diffed at all.
 - **Line diff → row diff.** For changed blobs, run `git diff -U0` (one batched call), then pair `-`/`+` lines by key: `~` changed, or only `-` / only `+`. The pairing is a pure function in layer 1 that takes line hunks as input and knows nothing about git.
-- **Decision: no fallbacks for now.** The cases below are errors (see 4b). The streaming merge-join (layer 1) stays only for apply, squash and `check`. The cases were: when the header differs (every line changes), the key differs, a blob is over `core.bigFileThreshold` (git treats it as binary), there is no git (diffing two plain files), or the hunks cut through multi-line quoted fields.
+- **Decision: no fallbacks for now.** The cases below are errors (see 4b). The streaming merge-join (layer 1) stays only for deliveries, `check`, `trace` and `timeline`. The cases were: when the header differs (every line changes), the key differs, a blob is over `core.bigFileThreshold` (git treats it as binary), there is no git (diffing two plain files), or the hunks cut through multi-line quoted fields.
 - **Merging:** first try `git merge-file` on the canonical blobs. Its clean results are taken as they are. On a conflict, the key-aware 3-way merge in layer 1 decides. git also reports changes to adjacent rows as a conflict, and the key-aware merge often resolves those.
 
 ### 4b. Constants (fixed at creation; changing one is an error for now)
@@ -65,8 +76,8 @@ A later "rewrite history" feature can copy the history, change a constant, and r
 |---|---|---|
 | repo | canonical format version (dialect, encoding, quoting, sort rule) | every blob depends on it |
 | repo | location of `.csvh/` (root of the work tree) | anchor for all paths |
-| table | name (identity in `tables.json`, manifests, shard dirs) | referenced throughout history |
-| table | key columns | defines the canonical row order, matching, merge and patches |
+| table | name (identity in `tables.json`, delivery records, shard dirs) | referenced throughout history |
+| table | key columns | defines the canonical row order, matching, merge and change sets |
 | table | storage mode (`file` / `sharded`) | changes how the table is laid out in history |
 | table | shard count and hash function (sharded) | changing them moves every row |
 | table | column set | a header change makes every line differ in git's diff |
@@ -78,49 +89,58 @@ Fallback cases that are now errors:
 - a key change,
 - a column change,
 - a blob over `core.bigFileThreshold` in `file` storage (use `sharded` instead),
-- a newline inside a cell value, which csvh rejects in tables and patches so that one row is always one line.
+- a newline inside a cell value, which csvh rejects in tables and deliveries so that one row is always one line.
 
 Merges: if `git merge-file` reports a conflict, the key-aware 3-way merge decides (layer 1). Only real per-cell conflicts are reported.
 
-### 5. Deliveries: patches and snapshots
+### 5. Deliveries
 There are three kinds of delivery. All of them read a csv file (`--file F`, or `--file -` for stdin, in which case provenance records `stdin`). The command states the intent; the file content never has to be interpreted.
 
 | Command | File content | Meaning |
 |---|---|---|
-| `csvh apply -t T --file F` | key columns, some other columns, optional `_op` per row | patch with mixed operations |
-| `csvh insert\|update\|upsert\|delete -t T --file F` | the same without `_op` | patch with one operation for every row |
-| `csvh snapshot -t T --file F` | exactly the table's columns, no `_op` | replace the whole table |
+| `csvh apply -t T --file F` | change set: key columns, some other columns, optional `_op` per row | change-set delivery with mixed operations |
+| `csvh insert\|update\|upsert\|delete -t T --file F` | change set without `_op` | change-set delivery with one operation for every row |
+| `csvh snapshot -t T --file F` | exactly the table's columns, no `_op` | snapshot delivery: replace the whole table |
 
-**Patch format.** A patch has the key columns, the columns it changes (a column that isn't in the file is left untouched), and for `apply` an optional `_op` column:
+**Change set format.** A change set has the key columns, the columns it changes (a column that isn't in the file is left untouched), and an optional `_op` column:
 - `upsert` (the default): insert or update.
-- `insert`: fails if the key exists. `append` is an alias of the `insert` command. Physical row order means nothing in history, so "at the end" has no meaning there. v1's deferred key check is dropped, because a patch with duplicate keys is invalid.
-- `update`: fails if the key is missing; only the patch's columns change.
+- `insert`: fails if the key exists. `append` is an alias of the `insert` command. Physical row order means nothing in history, so "at the end" has no meaning there. v1's deferred key check is dropped, because a change set with duplicate keys is invalid.
+- `update`: fails if the key is missing; only the change set's columns change.
 - `delete`: only the key columns are needed.
 
 The row commands reject a file with an `_op` column; mixed operations belong in `apply`. The name `_op` can be configured if a table already has such a column.
 
-**Snapshot.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
+**Snapshot delivery.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
 
 **Rules for every delivery.**
-- **Exactly one commit.** It contains the table change and the manifest and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every manifest can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
+- **Exactly one commit.** It contains the table change and the delivery record and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every delivered change set can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
 - **A clean table is required:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Commit or discard hand edits first.
-- **`--dry`** runs all checks: the file format, the key rules (`insert`/`update`), the fixed properties and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no manifest, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
-- **Hand edits stay possible.** You edit the csv and commit it with git. Such commits have no manifest, and the cascade shows them as derived patches.
+- **`--dry`** runs all checks: the file format, the key rules (`insert`/`update`), the fixed properties and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no delivery record, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
+- **Hand edits stay possible.** You edit the csv and commit it with git. Such commits have no delivery record. Their effective change set is available like any other commit's.
 
-**Manifest instead of a stored copy.** Every delivery is fully determined by the table state of its own commit plus a small manifest:
-- **Patch:** the received rows equal the resulting table restricted to the patch's keys and columns. The manifest stores the command (`apply` or the row operation), the column list, the key set (`all`, or a `.keys.csv`), the `_op` per key where it varies, and the deleted keys.
-- **Snapshot:** the resulting table *is* the delivered file. The manifest stores only `snapshot`; the deleted keys follow from the parent commit.
-- **Always:** provenance, i.e. the hash of the original bytes, file name, received time, and an optional label.
+**A delivery record instead of a stored copy.** Every delivered change set is fully determined by the table state of its own commit plus a small delivery record:
+- **Change-set delivery:** the delivered rows equal the resulting table restricted to the delivery's keys and columns. The record stores the command (`apply` or the row operation), the column list, the key set (`all`, or a `.keys.csv`), the `_op` per key where it varies, and the deleted keys.
+- **Snapshot delivery:** the resulting table *is* the delivered file. The record stores only `snapshot`; the deleted keys follow from the parent commit.
+- **Always:** provenance, i.e. the hash of the original bytes, file name, delivery time, and an optional label.
 
-A full copy delivered as an upsert or a snapshot costs only the manifest. `csvh patch show <manifest>` rebuilds the received patch from the commit that applied it. `keep_originals = true` also stores the original bytes, for strict audits.
+A full copy delivered as an upsert or a snapshot costs only the delivery record. `csvh delivery show <id>` rebuilds the delivered change set from the commit that applied it. `keep_originals = true` also stores the original bytes, for strict audits.
 
-**Manifest names.** Names look like `<UTC timestamp>-<first 6 hex of the sha256 of the original bytes>-<label>`, e.g. `20261212T153000Z-3fa9c1-supplier.json`. Deliveries received on parallel branches can't collide, and sorting by name gives the order they were received in. The cascade order itself always comes from the commit history, not from the names.
+**Delivery record names.** Names look like `<UTC timestamp>-<first 6 hex of the sha256 of the original bytes>-<label>`, e.g. `20261212T153000Z-3fa9c1-supplier.json`. The `<id>` used by commands is this name without `.json`; any unique prefix works. Deliveries on parallel branches can't collide, and sorting by name gives the order they arrived in. The order of the history itself always comes from the commits, not from the names.
 
-**Cascade.**
-- `csvh patch derive <rev>` returns the effective change made by a commit as a patch csv. This works for every commit, including hand edits.
-- `csvh log -t T [A..B] [--patches]` lists the cascade: one line per commit that touched the table, marked as a delivery (with its manifest) or a hand edit. `--patches` also prints each change as a patch: the rebuilt delivery where a manifest exists, the derived patch otherwise.
-- `csvh squash A..B` collapses the cascade into one patch. For each key and column the last write wins, and a delete followed by an upsert becomes an insert.
-- `csvh check` (section 10) replays the stored manifests and checks that they reproduce each recorded table state.
+### 5a. Views of the history
+| View | Command | Output |
+|---|---|---|
+| table state | `csvh show -t T REV\|--at DATE` | the table at that state, canonical csv on stdout (both storage modes; `--at` takes the last commit on the first-parent line at or before DATE) |
+| commits | `csvh log -t T [A..B] [--changes]` | one line per commit that touched the table: delivery (with id and command) or hand edit, row counts. `--changes` also prints each commit's effective change set |
+| difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
+| delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
+| row history | `csvh trace -t T --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells |
+| timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension) |
+| comparison | `csvh compare -t T A B` | how two histories relate (see 11) |
+
+**Effective change sets are exact.** `_op` is `insert`, `update` or `delete`, never `upsert`. Inserted and updated keys carry their full new row (a csv can't mark single cells as unchanged), and deleted keys carry only the key. Applying it with `csvh apply` on the start state reproduces the end state, and the strict checks catch a wrong start state. The net change over a range is simply the diff between its end states, so no separate squash command is needed.
+
+**`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. The `_` prefix of the extra columns is the same configurable prefix as `_op`.
 
 ### 6. Per-table options (`tables.json`)
 | Option | Values (default first) |
@@ -131,35 +151,35 @@ A full copy delivered as an upsert or a snapshot costs only the manifest. `csvh 
 **`sharded` storage.** The canonical table is split by key hash into `.csvh/data/<table>/<shard>.csv`, which git tracks. The working csv is gitignored. `csvh stage -t T` takes the place of `git add`: it splits the working csv into shards and stages them. `csvh checkout -t T` writes the working csv from the shards, and a post-checkout/post-merge hook installed by `csvh install` runs it automatically. A commit only stores the shards that changed, so delta compression keeps working and no single file grows past host limits. Diff and merge run per shard. The storage mode is fixed (see 4b), so converting a table needs the future history-rewrite feature. Git LFS is not supported, because it breaks deltas and gets in the way of the clean filter.
 
 ### 7. CLAUDE.md
-Update the "Developer details" section: `.csvh/` is tracked metadata (tables, patch manifests, shards). The history is the outer git repo, or `.csvh/git` when there is no outer repo. Also document the patch semantics and the per-table options.
+Update the "Developer details" section: `.csvh/` is tracked metadata (tables, delivery records, shards). The history is the outer git repo, or `.csvh/git` when there is no outer repo. Also document deliveries, change sets and the per-table options.
 
 ### 8. Architecture: one package, one subpackage per layer
 ```
 src/csvh/
   csvio/      L0  canonical dialect, row validation (field count, no newlines)
   algebra/    L1  schema, sorted streams, external sort, hunks→rows, apply,
-                  squash, merge3, patch + manifest model          (pure)
+                  merge3, change set + delivery record model, row versions (pure)
   gitx/       L2g typed git adapter, persistent cat-file --batch  (no table knowledge)
   store/      L2  table storage: file | sharded
-  domain/     L3  registry + constants, manifests, history, diff/merge services
-  workflows/  L4  add, rm, mv, apply + row ops, stage/checkout, log, diff, compare, check, resolve, install
+  domain/     L3  registry + constants, delivery records, history views, diff/merge services
+  workflows/  L4  add, rm, mv, deliveries, stage/checkout, history views, check, resolve, install
   entry/      L5  cli, git drivers (clean/diff/merge), hooks
 ```
 - **Imports only go downward.** `algebra` and `csvio` must not import `gitx`, and `store` and `gitx` are siblings above `algebra`, with `store` allowed to use `gitx`. `tests/test_layers.py` parses each module's imports with `ast` and fails if any import goes upward or sideways in a way that isn't allowed. There are no extra dependencies.
 - **Each subpackage exposes its public API in `__init__.py`.** Other layers import only from there, never from a subpackage's internal modules (the test checks this as well).
 - **Git filters start as one process per file** (`filter.csvh.clean = csvh filter-clean %f`). The driver code in `entry` stays a thin wrapper around a `domain` function that takes a path and an input stream and returns canonical bytes. Switching later to the long-running protocol (`filter.<name>.process`) then only changes `entry` and the config that `csvh install` writes.
-- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `PatchError` (L1), `GitError` (L2g, carries git's stderr) and `ConstantViolation` (L3). Only `entry` turns them into messages and exit codes:
+- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `ChangeSetError` (L1), `GitError` (L2g, carries git's stderr) and `ConstantViolation` (L3). Only `entry` turns them into messages and exit codes:
 
   | Exit code | Meaning |
   |---|---|
   | 0 | success |
-  | 1 | user or data error (`CsvFormatError`, `SchemaError`, `PatchError`, other `CsvhError`) |
+  | 1 | user or data error (`CsvFormatError`, `SchemaError`, `ChangeSetError`, other `CsvhError`) |
   | 2 | usage error (argparse) |
   | 3 | `GitError` |
   | 4 | `ConstantViolation` |
 
   Exceptions that aren't a `CsvhError` are bugs and show a traceback. Git drivers follow git's conventions: a failed clean filter makes git refuse the operation, and a merge driver signals a conflict with a non-zero exit, not an error.
-- **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → `algebra` patch application, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
+- **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → applying change sets in `algebra`, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
 
 ### 9. Merge conflicts: a separate conflict file
 - **The merge driver** (`csvh merge-driver %O %A %B %P`) tries `git merge-file` on the canonical blobs first. If that conflicts, it runs the key-aware `merge3` in L1.
@@ -176,11 +196,11 @@ src/csvh/
   It then exits non-zero, so git marks the path as unmerged.
 - **Conflict files are never committed:** `.csvh/.gitignore` contains `conflicts/`. The clean filter refuses to stage a table while its conflict file exists, so an unresolved merge can't be `git add`ed by accident.
 - **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
-- The `_` prefix is the same configurable prefix as `_op` in patches.
+- The `_` prefix is the same configurable prefix as `_op` in change sets.
 
 ### 10. Guarding against clones without `csvh install`
 git can't require a filter, so a clone without `csvh install` would commit tables unsorted, and the order-independence would be lost for everybody.
-- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every manifest must match its commit: replaying it on the parent gives the recorded table. It exits non-zero on violations. `csvh install` adds it as a **pre-push hook**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
+- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every delivery record must match its commit: replaying the delivery on the parent gives the recorded table. It exits non-zero on violations. `csvh install` adds it as a **pre-push hook**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
 - **Warning on every csvh command:** if the repo has tables but `.git/config` lacks the csvh filter or drivers, csvh prints `warning: csvh drivers not installed in this clone; run 'csvh install'` to stderr and then continues.
 
 ### 11. Command reference
@@ -194,19 +214,20 @@ Commands that act on one table take `-t/--table` (default: the only table). Ever
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
-| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m]` | patch, `_op` per row; one commit |
-| | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | patch with one fixed operation; `append` is an alias of `insert` |
+| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m]` | change set with `_op` per row; one commit |
+| | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | change set with one fixed operation; `append` is an alias of `insert` |
 | | `csvh snapshot -t T --file F [same options]` | replace the whole table |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
 | | `csvh stage -t T` | sharded only: the replacement for `git add` |
 | | `csvh checkout -t T` | sharded only: rebuild the working csv from the shards |
-| history | `csvh log -t T [A..B] [--patches]` | the cascade: deliveries and hand edits, with row counts |
-| | `csvh diff -t T [A [B]] [--summary]` | row diff of one table (default: HEAD vs working file); `git diff` shows the same through the driver |
+| history | `csvh show -t T REV\|--at DATE` | table at a state |
+| | `csvh log -t T [A..B] [--changes]` | commits: deliveries and hand edits, with row counts |
+| | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | difference between states; `git diff` shows the text form through the driver |
+| | `csvh delivery show <id>` | rebuild a delivered change set |
+| | `csvh trace -t T --file keys.csv [A..B]` | history of the given rows |
+| | `csvh timeline -t T [A..B]` | whole history as one csv of row versions |
 | | `csvh compare -t T A B` | compare two histories, see below |
-| | `csvh patch show <manifest>` | rebuild a delivered patch from its commit |
-| | `csvh patch derive <rev>` | a commit's effective change as a patch csv |
-| | `csvh squash -t T A..B` | collapse a cascade into one patch csv |
-| | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, manifests replay correctly |
+| | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, delivery records replay correctly |
 | merging | `csvh resolve -t T [--ours\|--theirs]` | apply conflict resolutions, delete the conflict file, `git add` |
 | internal | `csvh filter-clean`, `csvh diff-driver`, `csvh merge-driver` | called by git only |
 
@@ -219,16 +240,16 @@ Commands that act on one table take `-t/--table` (default: the only table). Ever
 To compare with another repository, first run `git fetch <url> <branch>:refs/remotes/other/<branch>`, then `csvh compare -t T main other/main`.
 
 ## Phases
-1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the patch and manifest model, squash, merge3, and the layer test. Pure library, fully unit-tested.
-2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `diff`, `log`, `compare`, `commit -- paths`.
+1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), merge3, and the layer test. Pure library, fully unit-tested.
+2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
-4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), manifests, `patch show` / `derive`, `log --patches`, `squash`; the manifest part of `check`.
+4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.
 5. **Merge driver:** 3-way merge by key, with a conflict format.
 6. **Sharded storage**: shards, `stage`, `checkout`, and the hooks.
 7. Update CLAUDE.md and README.
 
 ## Verification
-- Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that `apply(squash(ps)) == fold(apply, ps)`, and that `patch show` reproduces the received rows.
+- Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
 - Integration tests in a temp outer git repo: reorder → `git status` clean; `git diff` shows the row diff; a merge between two branches changing different keys succeeds; the same cell changed on both sides gives a conflict; clone + `csvh install` works.
 - Large-table check: generate a table with about 10M rows, check memory stays bounded during diff and apply, and check that the repo grows only by the changed shards.
 
