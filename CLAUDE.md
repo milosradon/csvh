@@ -34,6 +34,8 @@ The full design is in docs/plan.md; follow it.
 * row upsert
 * row delete
 
+Each row operation is a delivery: it reads its rows from a csv file (`--file`) and is applied as a patch, with a manifest and exactly one commit. append is an alias of insert, because row order carries no meaning.
+
 
 # Further features
 

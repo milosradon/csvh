@@ -89,7 +89,23 @@ Merges: if `git merge-file` reports a conflict, the key-aware 3-way merge decide
 - `--upsert` works row by row as above. Rows that aren't in the file stay untouched.
 - `--snapshot` makes the file the new full table. Rows that aren't in it are deleted.
 - The mode comes from the flag, or from the table's `apply_mode`. If there is neither, csvh refuses.
-- The table change and the manifest are staged together. With `-m` csvh commits only those paths (`git commit -- <paths>`), and anything else you have staged is left alone.
+- **Each apply is exactly one commit.** It contains the table change and the manifest and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `apply supplier.csv (upsert): +12 -0 ~40`. Because each commit holds one apply, every manifest can be rebuilt from the table state of its own commit. Two applies in one commit could touch the same keys, and then the first one could no longer be rebuilt.
+- **Apply needs a clean table:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `verify` couldn't explain the commit. Commit or discard hand edits first.
+
+**Row operations are deliveries from a file.** Every row command takes its rows from a csv file. There are no `col=value` rows on the command line. Each command is a short form of `apply`, with `_op` forced to the same value for every row. Like `apply`, it records a manifest and makes one commit:
+
+| Command | Meaning |
+|---|---|
+| `csvh insert -t T --file rows.csv` | `_op=insert`: fails if a key exists |
+| `csvh update -t T --file rows.csv` | `_op=update`: fails if a key is missing; only the file's columns change |
+| `csvh upsert -t T --file rows.csv` | `_op=upsert` |
+| `csvh delete -t T --file keys.csv` | `_op=delete`: the file only needs the key columns |
+| `csvh append -t T --file rows.csv` | alias of `insert` |
+
+- `--file` is required. `--file -` reads from stdin, so the commands work in pipes; provenance then records `stdin` as the file name.
+- A file given to a row command must not have an `_op` column. Mixed operations belong in `csvh apply`.
+- **`append` is an alias of `insert`.** Physical row order means nothing in history, so "at the end" has no meaning there. The v1 behaviour of skipping the key check at first is dropped, because a patch with duplicate keys is invalid.
+- **Hand edits stay possible.** You edit the csv and commit it with git. Such commits have no manifest, and the cascade shows them as derived patches.
 
 **Manifest instead of a stored copy.** For an upsert, the received rows equal the resulting table restricted to the patch's keys and columns. The manifest therefore stores only:
 - mode, column list, key set (`all`, or a `.keys.csv`), deleted keys,
@@ -162,11 +178,16 @@ src/csvh/
 - **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
 - The `_` prefix is the same configurable prefix as `_op` in patches.
 
+### 10. Guarding against clones without `csvh install`
+git can't require a filter, so a clone without `csvh install` would commit tables unsorted, and the order-independence would be lost for everybody.
+- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every manifest must match its commit (as in `verify`). It exits non-zero on violations. `csvh install` adds it as a **pre-push hook**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
+- **Warning on every csvh command:** if the repo has tables but `.git/config` lacks the csvh filter or drivers, csvh prints `warning: csvh drivers not installed in this clone; run 'csvh install'` to stderr and then continues.
+
 ## Phases
 1. **Core:** key-sorted canonical form, external sort, streaming diff and apply, patch model and squash. Pure library, fully unit-tested.
-2. **Git integration:** `install`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, row commands and `-t`, `status`, `commit -- paths`.
+2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
-4. **Patches:** `apply`, manifests, `patch show` / `derive`, `patches`, `squash`, `verify`.
+4. **Patches:** `apply` (one commit per apply), the row commands (`--file`), manifests, `patch show` / `derive`, `patches`, `squash`, `verify`.
 5. **Merge driver:** 3-way merge by key, with a conflict format.
 6. **Sharded storage**, its hooks and `storage` conversion.
 7. Update CLAUDE.md and README.
