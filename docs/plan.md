@@ -46,7 +46,11 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
   deliveries/<table>/<ts>-<hash>-<label>.keys.csv  # key set, only for partial deliveries
   originals/<table>/...               # only if keep_originals
   data/<table>/<shard>.csv            # only for storage = sharded
-  git/                                # only standalone; gitignored by its own .gitignore
+  .gitignore                          # lists the four untracked folders below
+  conflicts/                          # untracked: pending merge conflicts (see 9)
+  inbox/  inbox/applied/              # untracked: incoming delivery files (see 12)
+  out/                                # untracked: files written by -o (see 12)
+  git/                                # untracked, only standalone: the git dir
 ```
 - Table names are recorded in history, which fixes v1's local-only file name.
 - `csvh mv <table> <newpath>` renames the file and updates `tables.json` in one commit.
@@ -194,7 +198,7 @@ src/csvh/
     | 12 | add-add | age | | 30 | 31 | |
 
   It then exits non-zero, so git marks the path as unmerged.
-- **Conflict files are never committed:** `.csvh/.gitignore` contains `conflicts/`. The clean filter refuses to stage a table while its conflict file exists, so an unresolved merge can't be `git add`ed by accident.
+- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The clean filter refuses to stage a table while its conflict file exists, so an unresolved merge can't be `git add`ed by accident.
 - **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
 - The `_` prefix is the same configurable prefix as `_op` in change sets.
 
@@ -204,7 +208,7 @@ git can't require a filter, so a clone without `csvh install` would commit table
 - **Warning on every csvh command:** if the repo has tables but `.git/config` lacks the csvh filter or drivers, csvh prints `warning: csvh drivers not installed in this clone; run 'csvh install'` to stderr and then continues.
 
 ### 11. Command reference
-Commands that act on one table take `-t/--table` (default: the only table). Everything else is plain git (`branch`, `switch`, `commit`, `push`, `pull`, `fetch`, …).
+Commands that act on one table take `-t/--table` (default: the only table). Views take `--format` and `-o`, and use git's pager and colours on a terminal (see 12). Everything else is plain git (`branch`, `switch`, `commit`, `push`, `pull`, `fetch`, …).
 
 | Group | Command | Purpose |
 |---|---|---|
@@ -239,11 +243,28 @@ Commands that act on one table take `-t/--table` (default: the only table). Ever
 
 To compare with another repository, first run `git fetch <url> <branch>:refs/remotes/other/<branch>`, then `csvh compare -t T main other/main`.
 
+### 12. Output and user files
+**How output is shown.**
+| Command | Default format |
+|---|---|
+| `log`, `trace`, `diff`, `compare`, `status`, `check` | `text` |
+| `show`, `delivery show`, `timeline`, `diff --format csv` | `csv` |
+
+- **Formats:** `--format text|csv|json|table`, where it makes sense for the view. `table` prints aligned columns, for reading csv results in a terminal.
+- **On a terminal:** text uses colour (`+` green, `-` red, `~` yellow), and long output goes through **git's pager** (`git var GIT_PAGER`, which respects `core.pager` and `GIT_PAGER`). `--no-pager` and `--color=never|always|auto` behave as in git.
+- **When piped:** no colour and no pager, so output can be piped safely.
+- csvh has no graphical visualization. Every view can produce csv or json, which external tools (spreadsheets, VisiData, pandas, SQL) can display.
+
+**Keeping user files out of git.** csvh itself writes only tracked history (tables, `tables.json`, shards, delivery records) and ignored folders. To protect the files a user creates around it:
+- **`.csvh/inbox/`** (ignored) is the place for incoming delivery files. When `--file` is a bare name and no such file exists in the current directory, csvh looks for it in the inbox. After a successful delivery, a file taken from the inbox is moved to `.csvh/inbox/applied/`. Its content is preserved in history anyway, through the delivery record and, with `keep_originals`, the original bytes.
+- **`.csvh/out/`** (ignored): `-o NAME` with a bare name writes to `.csvh/out/NAME`. A path containing `/` is used as given.
+- **Warning:** when `--file` or `-o` points to a file inside the work tree that is neither ignored nor a registered table, csvh prints `warning: <path> is inside the work tree and not ignored; it may get committed` (checked with `git check-ignore`), and then continues.
+
 ## Phases
 1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), merge3, and the layer test. Pure library, fully unit-tested.
-2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
+2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
-4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.
+4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), `.csvh/inbox/` and the not-ignored warning, delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.
 5. **Merge driver:** 3-way merge by key, with a conflict format.
 6. **Sharded storage**: shards, `stage`, `checkout`, and the hooks.
 7. Update CLAUDE.md and README.

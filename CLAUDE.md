@@ -22,7 +22,7 @@ The full design is in docs/plan.md; follow it.
 
 * The history is the git history of the surrounding git repository. csvh hooks into git through .gitattributes: a clean filter stores the table in canonical form, a diff driver shows row diffs, and a merge driver merges by key. `csvh install` registers the drivers once per clone.
 * Without a surrounding git repository, csvh keeps its own git repository in .csvh/git.
-* The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), delivery records, and shards of large tables.
+* The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), delivery records, and shards of large tables. Its untracked folders (listed in .csvh/.gitignore): conflicts/, inbox/ (incoming delivery files), out/ (files written by -o), and git/ (standalone only). Views print to stdout; csvh never writes files the user would have to keep out of git.
 * Several tables per repository. A table's name, key columns, column set and storage mode (file or sharded) are fixed at creation; changing them is an error until a history-rewrite feature exists. Cell values must not contain newlines.
 * Canonical form: columns sorted by name, rows sorted by key. Diffs come from git's line diff of the canonical blobs, which csvh pairs into row changes.
 * Architecture: one package `csvh` with one subpackage per layer (csvio, algebra, gitx, store, domain, workflows, entry). Imports only go downward; tests/test_layers.py enforces this.
