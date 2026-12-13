@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from .. import CsvhError
 from ..algebra import Schema
 from ..store import canonical_bytes
-from .repo import Repo
+from .deliveries import DeliveryRef, verify
+from .repo import DELIVERIES, Repo
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,25 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
             msg = blob_problem(spec.schema, repo.git.blob(blob) or b"", f"{where}:{spec.path}")
             if msg:
                 problems.append(Problem(where, spec.name, msg))
+    if not problems:                  # replaying needs valid tables
+        problems += check_deliveries(repo, revs)
+    return problems
+
+
+def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
+    """Replay every delivery added in revs and compare with its commit."""
+    problems: list[Problem] = []
+    parents = {e.commit: e.parents for e in repo.git.log(*(revs or ["HEAD"]),
+                                                         first_parent=False)}
+    for commit, paths in repo.git.added_paths(revs, DELIVERIES, first_parent=False).items():
+        for path in paths:
+            if not path.endswith(".json"):
+                continue
+            table, name = path.split("/")[-2], path.split("/")[-1][:-5]
+            ps = parents.get(commit, ())
+            msg = verify(repo, DeliveryRef(table, name, path, commit), ps[0] if ps else None)
+            if msg:
+                problems.append(Problem(commit[:10], table, f"delivery {name}: {msg}"))
     return problems
 
 

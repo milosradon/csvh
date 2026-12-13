@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from dataclasses import dataclass
 
 from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, diff_rows, pair_hunks)
 from ..store import parse_canonical
 from .errors import DomainError
-from .repo import Repo
+from .repo import DELIVERIES, Repo
 
 WORKING = None  # stands for the working file in diff()
 
@@ -29,9 +30,25 @@ class TableState:
         return Step(self.commit, self.date, self.delivery)
 
 
+def record_dir(table: str) -> str:
+    return f"{DELIVERIES}/{table}"
+
+
+def deliveries_by_commit(repo: Repo, table: str, revs: list[str], first_parent: bool = True
+                         ) -> dict[str, str]:
+    """{commit: delivery name} for commits in revs that added a record for the table."""
+    out = {}
+    for commit, paths in repo.git.added_paths(revs, record_dir(table), first_parent).items():
+        names = [Path(p).name[:-5] for p in paths if p.endswith(".json")]
+        if names:
+            out[commit] = names[0]
+    return out
+
+
 def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
     """Commits in ``revs`` (git log syntax) that changed the table, oldest first."""
     entries = repo.git.log(*(revs or ["HEAD"]))
+    delivered = deliveries_by_commit(repo, name, revs)
     out: list[TableState] = []
     prev: str | None = None
     if entries and entries[0].parents:
@@ -39,8 +56,10 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
     for e in entries:
         spec = repo.spec_at(name, e.commit)
         blob = repo.git.object_id(f"{e.commit}:{spec.path}") if spec else None
-        if blob is not None and blob != prev:
-            out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path))
+        # a delivery is an event even when it changed nothing (an identical full copy)
+        if blob is not None and (blob != prev or e.commit in delivered):
+            out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path,
+                                  delivered.get(e.commit, "")))
         prev = blob
     return out
 

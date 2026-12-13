@@ -65,7 +65,7 @@ def cmd_install(args) -> int:
 def cmd_add(args) -> int:
     keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
     _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
-                           install_command())
+                           install_command(), keep_originals=args.keep_originals)
     for m in msgs:
         print(m)
     return EXIT_OK
@@ -98,6 +98,50 @@ def cmd_tables(args) -> int:
 
 
 # ---- working file & views -------------------------------------------------------------
+
+# ---- deliveries ---------------------------------------------------------------------
+
+DELIVERY_HELP = {
+    "apply": "apply a change set (optional _op column: insert, update, upsert, delete)",
+    "insert": "insert the rows of a file (fails if a key exists)",
+    "append": "alias of insert",
+    "update": "update rows (fails if a key is missing; only the file's columns change)",
+    "upsert": "insert or update the rows of a file",
+    "delete": "delete the rows whose keys are in a file",
+    "snapshot": "replace the whole table with a file (rows not in it are deleted)",
+}
+
+
+def cmd_deliver(args) -> int:
+    repo = _repo()
+    command = "insert" if args.command == "append" else args.command
+    if args.file == "-":
+        data, filename, inbox = sys.stdin.buffer.read(), "stdin", None
+    else:
+        path = input_path(repo, args.file)
+        data, filename = path.read_bytes(), args.file
+        inbox = path if path.parent == repo.csvh_dir / "inbox" else None
+    want = args.dry and not args.summary
+    p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
+                           message=args.message, dry=args.dry, want_changes=want,
+                           inbox_file=inbox)
+    if args.dry:
+        with _sink(args, repo) as sink:
+            if want:
+                write_changes(sink, p.spec.schema, p.changes, "text")
+            sink.line(f"{p.summary}  (dry run: nothing written)")
+        return EXIT_OK
+    print(f"delivered {p.record.name} to {p.spec.name}: {p.summary} (commit {commit[:10]})")
+    return EXIT_OK
+
+
+def cmd_delivery_show(args) -> int:
+    repo = _repo()
+    _, header, rows = wf.delivery_show(repo, args.id)
+    with _sink(args, repo) as sink:
+        write_rows(sink, header, rows, args.format)
+    return EXIT_OK
+
 
 def cmd_status(args) -> int:
     repo = _repo()
@@ -338,6 +382,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("file")
     s.add_argument("--key", help="comma separated key column(s)")
     s.add_argument("--name", help="table name (default: the file name without .csv)")
+    s.add_argument("--keep-originals", action="store_true",
+                   help="also store the original bytes of every delivered file")
     s.add_argument("-m", "--message")
 
     s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")
@@ -351,6 +397,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = cmd("tables", cmd_tables, "list tables")
     out(s, ("text", "json"), "text")
+
+    for name, help_ in DELIVERY_HELP.items():
+        s = cmd(name, cmd_deliver, help_)
+        table(s)
+        s.add_argument("--file", required=True,
+                       help="csv file ('-' for stdin; a bare name is also looked up in .csvh/inbox/)")
+        s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
+        s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
+        s.add_argument("--label", default="", help="label for the delivery record")
+        s.add_argument("-m", "--message", help="commit message")
+
+    s = cmd("delivery", None, "work with deliveries")
+    dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")
+    s = dsub.add_parser("show", help="rebuild a delivered change set",
+                        description="rebuild a delivered change set from history")
+    s.set_defaults(func=cmd_delivery_show)
+    s.add_argument("id", help="delivery name or a unique prefix")
+    out(s, ("csv", "json", "table"), "csv")
 
     cmd("status", cmd_status, "state of each table compared with HEAD")
 

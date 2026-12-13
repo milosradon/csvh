@@ -223,6 +223,29 @@ class Git:
         out = self.out("ls-files", "--stage", "--", path).strip()
         return out.split()[1] if out else None
 
+    def added_paths(self, revs: list[str], path: str, first_parent: bool = True
+                    ) -> dict[str, list[str]]:
+        """Files under ``path`` added by each commit of the range: {commit: [paths]}."""
+        args = ["log", "--diff-filter=A", "--name-only", "--format=%x00%H", "--no-renames"]
+        if first_parent:
+            args.append("--first-parent")
+        out = self.out(*args, *(revs or ["HEAD"]), "--", path)
+        result: dict[str, list[str]] = {}
+        for chunk in out.split("\x00")[1:]:
+            lines = [ln for ln in chunk.splitlines() if ln.strip()]
+            if lines:
+                result[lines[0]] = lines[1:]
+        return result
+
+    def tree_paths(self, rev: str, path: str) -> list[str]:
+        """Files under ``path`` in the tree of rev."""
+        return self.out("ls-tree", "-r", "--name-only", rev, "--", path).split("\n")[:-1]
+
+    def adding_commit(self, path: str, rev: str = "HEAD") -> str | None:
+        """The commit that added ``path`` (as of rev)."""
+        out = self.out("log", "--diff-filter=A", "-1", "--format=%H", rev, "--", path).strip()
+        return out or None
+
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 

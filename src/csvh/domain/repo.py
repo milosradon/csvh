@@ -15,6 +15,8 @@ TABLES = ".csvh/tables.json"
 GITIGNORE = ".csvh/.gitignore"
 ATTRIBUTES = ".gitattributes"
 STANDALONE_GIT = ".csvh/git"
+DELIVERIES = ".csvh/deliveries"
+ORIGINALS = ".csvh/originals"
 IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
 
 

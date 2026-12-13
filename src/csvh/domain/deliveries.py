@@ -1,0 +1,200 @@
+"""Deliveries: applying incoming files to a table, and their delivery records."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from itertools import zip_longest
+from pathlib import Path
+
+from .. import CsvhError
+from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
+                       RowChange, Summary, apply_changeset, diff_rows, make_record,
+                       make_snapshot_record, read_changeset, read_snapshot, rebuild_delivered)
+from ..csvio import format_line, read_csv, read_csv_bytes, to_bytes
+from .errors import DomainError
+from .history import read_blob, record_dir
+from .registry import TableSpec
+from .repo import DELIVERIES, ORIGINALS, Repo
+ROW_COMMANDS = ("insert", "update", "upsert", "delete")
+COMMANDS = ("apply", *ROW_COMMANDS, SNAPSHOT)
+OP_COLUMN = "_op"
+
+
+@dataclass
+class Prepared:
+    """A delivery computed against HEAD, not yet written."""
+
+    spec: TableSpec
+    record: DeliveryRecord
+    keys_file: tuple[tuple[str, ...], list[Row]] | None
+    summary: Summary
+    changes: list[RowChange] = field(default_factory=list)   # only if requested
+    new_table: Path | None = None                             # temp file with the new state
+    original: bytes = b""
+
+
+def _decode(data: bytes, source: str) -> tuple[tuple[str, ...], Iterator[Row]]:
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise DomainError(f"{source}: not valid UTF-8") from None
+    return read_csv(io.StringIO(text, newline=""), source)
+
+
+def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
+                 ) -> Iterator[Row]:
+    """Pass rows through, writing them as canonical csv to path (if given)."""
+    if path is None:
+        yield from rows
+        return
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(format_line(header) + "\n")
+        for r in rows:
+            f.write(format_line(r) + "\n")
+            yield r
+
+
+def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
+            label: str = "", collect_changes: bool = False, write_to: Path | None = None
+            ) -> Prepared:
+    """Apply a delivered file to the table's HEAD state.
+
+    The new state is streamed into ``write_to`` (if given); nothing in the
+    repository changes. Errors in the delivered file are raised here.
+    """
+    if command not in COMMANDS:
+        raise DomainError(f"unknown delivery command: {command}")
+    schema = spec.schema
+    head = repo.git.head()
+    blob = repo.content_id(spec.name, head) if head else None
+    if blob is None:
+        raise DomainError(f"table {spec.name} is not committed yet")
+    old = read_blob(repo, schema, blob, f"HEAD:{spec.path}")
+    header, rows = _decode(data, filename)
+    prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label)
+
+    changes: list[RowChange] = []
+    summary = Summary()
+
+    def on_change(c: RowChange) -> None:
+        summary.add(c)
+        if collect_changes:
+            changes.append(c)
+
+    if command == SNAPSHOT:
+        new = _tee_to_file(read_snapshot(schema, header, rows, op_column=OP_COLUMN,
+                                         source=filename), schema.columns, write_to)
+        for c in diff_rows(schema, old, new):
+            on_change(c)
+        return Prepared(spec, make_snapshot_record(prov), None, summary, changes,
+                        write_to, data)
+
+    cs = read_changeset(schema, header, rows, op_column=OP_COLUMN, source=filename,
+                        forced_op=None if command == "apply" else command)
+    stats, keys = ApplyStats(), KeyCollector()
+    new = _tee_to_file(apply_changeset(old, cs, stats=stats, on_change=on_change, on_key=keys),
+                       schema.columns, write_to)
+    for _ in new:
+        pass
+    record, keys_file = make_record(command, cs, stats, prov, keys, OP_COLUMN)
+    return Prepared(spec, record, keys_file, summary, changes, write_to, data)
+
+
+def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
+    """Files to commit with a delivery: {path relative to root: bytes}."""
+    d = record_dir(p.spec.name)
+    name = p.record.name
+    n = 2
+    while (repo.root / d / f"{name}.json").exists():
+        name = f"{p.record.name}-{n}"
+        n += 1
+    files = {f"{d}/{name}.json":
+             (json.dumps(p.record.to_json(), indent=2, sort_keys=True) + "\n").encode()}
+    if p.keys_file is not None:
+        files[f"{d}/{name}.keys.csv"] = to_bytes(*p.keys_file)
+    if p.spec.keep_originals:
+        files[f"{ORIGINALS}/{p.spec.name}/{name}.csv"] = p.original
+    return files
+
+
+# ---- reading delivery records back ---------------------------------------------------
+
+@dataclass(frozen=True)
+class DeliveryRef:
+    table: str
+    name: str          # record name (file name without .json)
+    path: str          # path of the .json record
+    commit: str        # commit that added it
+
+
+def find_delivery(repo: Repo, ident: str, rev: str = "HEAD") -> DeliveryRef:
+    """A delivery record by name or unique name prefix."""
+    paths = [p for p in repo.git.tree_paths(rev, DELIVERIES) if p.endswith(".json")]
+    hits = [p for p in paths if Path(p).name[:-5] == ident] or \
+           [p for p in paths if Path(p).name.startswith(ident)]
+    if not hits:
+        raise DomainError(f"no delivery {ident!r}")
+    if len(hits) > 1:
+        raise DomainError(f"{ident!r} is ambiguous: " +
+                          ", ".join(Path(p).name[:-5] for p in hits[:5]))
+    path = hits[0]
+    commit = repo.git.adding_commit(path, rev)
+    if commit is None:
+        raise DomainError(f"cannot find the commit that added {path}")
+    return DeliveryRef(Path(path).parent.name, Path(path).name[:-5], path, commit)
+
+
+def load_record(repo: Repo, ref: DeliveryRef) -> tuple[DeliveryRecord, tuple | None]:
+    data = repo.git.blob(f"{ref.commit}:{ref.path}")
+    if data is None:
+        raise DomainError(f"missing {ref.path} at {ref.commit[:10]}")
+    record = DeliveryRecord.from_json(json.loads(data))
+    keys = repo.git.blob(f"{ref.commit}:{ref.path[:-5]}.keys.csv")
+    return record, (read_csv_bytes(keys, f"{ref.name}.keys.csv") if keys is not None else None)
+
+
+def delivered(repo: Repo, ref: DeliveryRef) -> tuple[TableSpec, tuple[str, ...], Iterator[Row]]:
+    """Rebuild the delivered change set (or snapshot) of a delivery."""
+    spec = repo.spec_at(ref.table, ref.commit)
+    if spec is None:
+        raise DomainError(f"table {ref.table} is not registered at {ref.commit[:10]}")
+    record, keys = load_record(repo, ref)
+    blob = repo.content_id(ref.table, ref.commit)
+    rows = read_blob(repo, spec.schema, blob, f"{ref.commit[:10]}:{spec.path}")
+    header, out = rebuild_delivered(spec.schema, record, rows, keys, OP_COLUMN)
+    return spec, header, out
+
+
+def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
+    """Replay a delivery on its parent; why it doesn't reproduce the commit, or None."""
+    try:
+        spec, header, rows = delivered(repo, ref)
+        record, _ = load_record(repo, ref)
+        if parent is None:
+            return "a delivery needs a parent commit"
+        old_blob = repo.content_id(ref.table, parent)
+        if old_blob is None:
+            return "the table didn't exist before this delivery"
+        old = read_blob(repo, spec.schema, old_blob, f"{parent[:10]}:{spec.path}")
+        if record.is_snapshot:
+            replayed: Iterable[Row] = rows
+        else:
+            cs = read_changeset(spec.schema, header, rows, op_column=OP_COLUMN,
+                                forced_op=None if record.command == "apply" else record.command)
+            replayed = apply_changeset(old, cs)
+        new = read_blob(repo, spec.schema, repo.content_id(ref.table, ref.commit),
+                        f"{ref.commit[:10]}:{spec.path}")
+        for a, b in zip_longest(replayed, new):
+            if a != b:
+                return "replaying the delivery doesn't reproduce the committed table"
+        if spec.keep_originals:
+            orig = repo.git.blob(f"{ref.commit}:{ORIGINALS}/{ref.table}/{ref.name}.csv")
+            if orig is not None and hashlib.sha256(orig).hexdigest() != record.provenance.sha256:
+                return "the stored original doesn't match the recorded hash"
+    except CsvhError as e:
+        return str(e)
+    return None

@@ -1,0 +1,54 @@
+"""Deliveries: apply, the row commands and snapshot; showing a delivery."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..domain import (COMMANDS, DomainError, Prepared, Repo, delivered, find_delivery, prepare,
+                      record_files)
+from .common import Undo, require_committed_and_clean
+
+
+def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: str, *,
+            label: str = "", message: str | None = None, dry: bool = False,
+            want_changes: bool = False, inbox_file: Path | None = None
+            ) -> tuple[Prepared, str | None]:
+    """Apply a delivered file as exactly one commit (or only compute it with dry).
+
+    Returns the prepared delivery and the new commit (None for dry runs).
+    """
+    if command not in COMMANDS:
+        raise DomainError(f"unknown delivery command: {command}")
+    spec = repo.registry().select(name)
+    require_committed_and_clean(repo, spec)
+    if repo.conflict_file(spec.name).exists():
+        raise DomainError(f"table {spec.name} has unresolved merge conflicts")
+    working = repo.root / spec.path
+    tmp = None if dry else working.with_name(working.name + ".csvh-new")
+    try:
+        p = prepare(repo, spec, command, data, filename, label,
+                    collect_changes=want_changes, write_to=tmp)
+        if dry:
+            return p, None
+        files = record_files(repo, p)
+        msg = message or f"{command} {Path(filename).name}: {p.summary}"
+        with Undo(repo, spec.path, *files):
+            tmp.replace(working)  # type: ignore[union-attr]
+            for path, content in files.items():
+                (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo.root / path).write_bytes(content)
+            repo.git.add(spec.path, *files)
+            commit = repo.git.commit_only(msg, spec.path, *files)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink()
+    if inbox_file is not None:
+        applied = inbox_file.parent / "applied"
+        applied.mkdir(exist_ok=True)
+        inbox_file.replace(applied / inbox_file.name)
+    return p, commit
+
+
+def delivery_show(repo: Repo, ident: str):
+    """(spec, header, rows) of a delivered change set, rebuilt from history."""
+    return delivered(repo, find_delivery(repo, ident))
