@@ -11,6 +11,8 @@ from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[1] / "src" / "csvh"
 
+ROOT_NAMES = {"CsvhError", "__version__"}    # what the package root provides
+
 # subpackage -> subpackages it may import
 ALLOWED = {
     "csvio": set(),
@@ -64,7 +66,7 @@ def _violations():
             for lineno, mod in _imports(path, layer):
                 parts = mod.split(".")
                 where = f"{path.relative_to(PKG)}:{lineno}"
-                if len(parts) == 1 or parts[1] == "CsvhError":
+                if len(parts) == 1 or parts[1] in ROOT_NAMES:
                     continue                       # the package root
                 target = parts[1]
                 if target == layer:

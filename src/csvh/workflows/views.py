@@ -1,0 +1,122 @@
+"""Views of tables and their history: status, show, log, diff, trace, timeline, compare."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from .. import CsvhError
+from ..algebra import Key, Row, RowChange, Summary, row_versions, summarize, timeline, trace
+from ..csvio import read_csv_path
+from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
+                      diff, diff_blobs, read_blob, steps, table_history)
+
+
+@dataclass
+class TableStatus:
+    spec: TableSpec
+    state: str                    # clean, modified, new, missing, invalid
+    summary: Summary | None = None
+    detail: str = ""
+    conflicts: bool = False
+
+
+def status(repo: Repo) -> list[TableStatus]:
+    head = repo.git.head()
+    out = []
+    for spec in sorted(repo.registry().tables.values(), key=lambda t: t.name):
+        conflicts = repo.conflict_file(spec.name).exists()
+        store = repo.store(spec)
+        if not store.working_exists():
+            out.append(TableStatus(spec, "missing", conflicts=conflicts))
+            continue
+        blob = repo.content_id(spec.name, head) if head else None
+        if blob is None:
+            out.append(TableStatus(spec, "new", conflicts=conflicts))
+            continue
+        try:
+            s = summarize(diff(repo, spec.name, "HEAD", WORKING))
+        except CsvhError as e:
+            out.append(TableStatus(spec, "invalid", detail=str(e), conflicts=conflicts))
+            continue
+        out.append(TableStatus(spec, "clean" if s.empty else "modified", s, conflicts=conflicts))
+    return out
+
+
+def show(repo: Repo, name: str | None, rev: str | None = None, at: str | None = None
+         ) -> tuple[TableSpec, str, Iterator[Row]]:
+    """The table at a revision (default HEAD) or at a date."""
+    spec = repo.registry().select(name)
+    commit = repo.git.rev_before(at) if at else repo.git.resolve(rev or "HEAD")
+    blob = repo.content_id(spec.name, commit)
+    if blob is None:
+        raise DomainError(f"table {spec.name} does not exist at {rev or at}")
+    return spec, commit, read_blob(repo, spec.schema, blob, f"{commit[:10]}:{spec.path}")
+
+
+@dataclass
+class LogItem:
+    state: TableState
+    summary: Summary | None
+    changes: list[RowChange] | None
+    error: str = ""
+
+
+def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False
+        ) -> tuple[TableSpec, list[LogItem]]:
+    """Commits that changed the table, newest first."""
+    spec = repo.registry().select(name)
+    items = []
+    for s in table_history(repo, spec.name, revs):
+        try:
+            ch = diff_blobs(repo, spec.schema, s.parent_blob, s.blob, s.path)
+        except CsvhError as e:
+            items.append(LogItem(s, None, None, f"invalid content ({e}); see 'csvh check'"))
+            continue
+        items.append(LogItem(s, summarize(ch), ch if with_changes else None))
+    return spec, list(reversed(items))
+
+
+def diff_view(repo: Repo, name: str | None, revs: list[str]) -> tuple[TableSpec, list[RowChange]]:
+    """No revs: HEAD vs working file; one: rev vs working file; two: rev vs rev."""
+    spec = repo.registry().select(name)
+    if len(revs) > 2:
+        raise DomainError("diff takes at most two revisions")
+    a = revs[0] if revs else "HEAD"
+    b = revs[1] if len(revs) == 2 else WORKING
+    if a is not WORKING:
+        repo.git.resolve(a)
+    if b is not WORKING:
+        repo.git.resolve(b)
+    return spec, list(diff(repo, spec.name, a, b))
+
+
+def read_keys(spec: TableSpec, file: Path) -> set[Key]:
+    with read_csv_path(file) as (header, rows):
+        missing = [k for k in spec.key if k not in header]
+        if missing:
+            raise DomainError(f"{file}: key column(s) missing: {', '.join(missing)}")
+        idx = [header.index(k) for k in spec.key]
+        return {tuple(r[i] for i in idx) for r in rows}
+
+
+def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str]):
+    spec = repo.registry().select(name)
+    keys = read_keys(spec, keys_file)
+    states = table_history(repo, spec.name, revs)
+    return spec, list(trace(spec.schema, steps(repo, spec.schema, states), keys))
+
+
+def timeline_view(repo: Repo, name: str | None, revs: list[str]):
+    spec = repo.registry().select(name)
+    states = table_history(repo, spec.name, revs)
+    versions = row_versions(spec.schema, steps(repo, spec.schema, states))
+    header, rows = timeline(spec.schema, versions)
+    return spec, header, rows
+
+
+def compare_view(repo: Repo, name: str | None, rev_a: str, rev_b: str
+                 ) -> tuple[TableSpec, Comparison]:
+    spec = repo.registry().select(name)
+    return spec, compare(repo, spec.name, rev_a, rev_b)

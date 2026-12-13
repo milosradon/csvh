@@ -1,0 +1,410 @@
+"""The csvh command line, and the entry points git calls (filter, diff driver, hooks)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from .. import CsvhError, __version__
+from ..algebra import Summary, summarize
+from ..domain import ConstantViolation, Repo, clean, diff_files
+from ..gitx import GitError
+from .. import workflows as wf
+from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
+                     write_changes, write_rows)
+
+EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT = 0, 1, 2, 3, 4
+INTERNAL = {"filter-clean", "diff-driver", "hook"}
+
+
+def install_command() -> list[str]:
+    return [sys.executable, "-m", "csvh"]
+
+
+def _repo() -> Repo:
+    return Repo.find()
+
+
+def _sink(args, repo: Repo | None, pager: bool = True):
+    return open_sink(repo, getattr(args, "output", None), pager and not args.no_pager,
+                     args.color)
+
+
+def _summary_json(s: Summary) -> dict:
+    return {"inserted": s.inserted, "deleted": s.deleted, "updated": s.updated}
+
+
+def _short_date(iso: str) -> str:
+    return iso[:16].replace("T", " ")
+
+
+# ---- setup & tables -----------------------------------------------------------------
+
+def cmd_install(args) -> int:
+    for m in wf.install(_repo(), install_command()):
+        print(m)
+    return EXIT_OK
+
+
+def cmd_add(args) -> int:
+    keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
+    _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
+                           install_command())
+    for m in msgs:
+        print(m)
+    return EXIT_OK
+
+
+def cmd_rm(args) -> int:
+    spec = wf.remove_table(_repo(), args.table, args.message)
+    print(f"removed table {spec.name}; {spec.path} stays in git as a plain file")
+    return EXIT_OK
+
+
+def cmd_mv(args) -> int:
+    spec = wf.move_table(_repo(), args.table, Path(args.new_path), args.message)
+    print(f"moved table {spec.name} to {spec.path}")
+    return EXIT_OK
+
+
+def cmd_tables(args) -> int:
+    repo = _repo()
+    tables = wf.list_tables(repo)
+    with _sink(args, repo, pager=False) as sink:
+        if args.format == "json":
+            json.dump({t.name: t.to_json() for t in tables}, sink.stream, indent=2)
+            sink.line()
+        else:
+            for t in tables:
+                sink.line(f"{t.name}\t{t.path}\tkey: {', '.join(t.key) or '-'}\t"
+                          f"storage: {t.storage}")
+    return EXIT_OK
+
+
+# ---- working file & views -------------------------------------------------------------
+
+def cmd_status(args) -> int:
+    repo = _repo()
+    branch = repo.git.run("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout
+    print(f"on branch {branch.decode().strip() or '(detached)'}")
+    items = wf.status(repo)
+    if not items:
+        print("no tables yet; add one with 'csvh add <file> --key ...'")
+    for s in items:
+        line = f"{s.spec.name} ({s.spec.path}): {s.state}"
+        if s.state == "modified":
+            line += f" {s.summary}"
+        if s.detail:
+            line += f": {s.detail}"
+        if s.conflicts:
+            line += "  [unresolved conflicts; run 'csvh resolve']"
+        print(line)
+    return EXIT_OK
+
+
+def cmd_show(args) -> int:
+    repo = _repo()
+    spec, _, rows = wf.show(repo, args.table, args.rev, args.at)
+    with _sink(args, repo) as sink:
+        write_rows(sink, spec.columns, rows, args.format)
+    return EXIT_OK
+
+
+def cmd_log(args) -> int:
+    repo = _repo()
+    spec, items = wf.log(repo, args.table, args.revs, with_changes=args.changes)
+    with _sink(args, repo) as sink:
+        if args.format == "json":
+            json.dump([{"commit": i.state.commit, "date": i.state.date,
+                        "subject": i.state.subject, "delivery": i.state.delivery or None,
+                        "summary": _summary_json(i.summary) if i.summary else None,
+                        "error": i.error or None,
+                        **({"changes": [change_json(spec.schema, c) for c in i.changes]}
+                           if i.changes is not None else {})}
+                       for i in items], sink.stream, indent=2, ensure_ascii=False)
+            sink.line()
+            return EXIT_OK
+        for i in items:
+            kind = f"delivery {i.state.delivery}" if i.state.delivery else "edit"
+            counts = str(i.summary) if i.summary else "?"
+            sink.line(f"{sink.paint('~', i.state.commit[:10])}  {_short_date(i.state.date)}"
+                      f"  {counts:<16} {i.state.subject}  ({kind})")
+            if i.error:
+                sink.line(f"    {i.error}")
+            if i.changes:
+                write_changes(sink, spec.schema, i.changes, "text", indent="    ")
+    return EXIT_OK
+
+
+def cmd_diff(args) -> int:
+    repo = _repo()
+    spec, changes = wf.diff_view(repo, args.table, args.revs)
+    with _sink(args, repo) as sink:
+        if args.summary:
+            s = summarize(changes)
+            if args.format == "json":
+                json.dump(_summary_json(s), sink.stream)
+                sink.line()
+            else:
+                sink.line(str(s))
+        else:
+            write_changes(sink, spec.schema, changes, args.format)
+    return EXIT_OK
+
+
+def cmd_trace(args) -> int:
+    repo = _repo()
+    spec, events = wf.trace_view(repo, args.table, input_path(repo, args.file), args.revs)
+    with _sink(args, repo) as sink:
+        if args.format in ("csv", "json"):
+            header = ("_commit", "_date", "_delivery", "_op") + spec.columns
+            rows = [(s.commit, s.date, s.delivery, c.op) + (c.new or c.old)
+                    for s, c in events]
+            write_rows(sink, header, rows, args.format)
+            return EXIT_OK
+        for s, c in events:
+            mark, text = change_text(spec.schema, c)
+            via = f"  (delivery {s.delivery})" if s.delivery else ""
+            sink.line(f"{s.commit[:10]}  {_short_date(s.date)}  "
+                      f"{sink.paint(mark, f'{mark} {text}')}{via}")
+    return EXIT_OK
+
+
+def cmd_timeline(args) -> int:
+    repo = _repo()
+    _, header, rows = wf.timeline_view(repo, args.table, args.revs)
+    with _sink(args, repo) as sink:
+        write_rows(sink, header, rows, args.format)
+    return EXIT_OK
+
+
+def cmd_compare(args) -> int:
+    repo = _repo()
+    spec, c = wf.compare_view(repo, args.table, args.rev_a, args.rev_b)
+    a, b = args.rev_a, args.rev_b
+    with _sink(args, repo, pager=False) as sink:
+        if args.format == "json":
+            def st(s):
+                return {"commit": s.commit, "date": s.date, "subject": s.subject,
+                        "content": s.content}
+            json.dump({"a": a, "b": b, "states_a": len(c.a), "states_b": len(c.b),
+                       "common": c.common, "identical": c.identical,
+                       "final_equal": c.final_equal,
+                       "common_last": st(c.a[c.common - 1]) if c.common else None,
+                       "shared_later": [[st(x), st(y)] for x, y in c.shared_later]},
+                      sink.stream, indent=2)
+            sink.line()
+            return EXIT_OK
+        sink.line(f"{spec.name}: {a} has {len(c.a)} state(s), {b} has {len(c.b)}")
+        if c.identical:
+            sink.line("the histories are identical in content")
+            return EXIT_OK
+        if c.common:
+            la, lb = c.a[c.common - 1], c.b[c.common - 1]
+            same = "" if la.commit == lb.commit else " (same content, different commits)"
+            sink.line(f"common history: {c.common} state(s), last: "
+                      f"{la.commit[:10]} {la.subject}{same}")
+        else:
+            sink.line("no common initial state")
+        sink.line(f"diverged: {len(c.a) - c.common} later state(s) in {a}, "
+                  f"{len(c.b) - c.common} in {b}")
+        if c.shared_later:
+            sink.line("same content reached on both sides after diverging:")
+            for x, y in c.shared_later:
+                sink.line(f"  {a} {x.commit[:10]} {x.subject}  ==  {b} {y.commit[:10]} {y.subject}")
+        if c.final_equal:
+            sink.line("the final states are identical")
+    return EXIT_OK
+
+
+def cmd_check(args) -> int:
+    problems = wf.check(_repo(), args.revs)
+    for p in problems:
+        print(p, file=sys.stderr)
+    if not problems:
+        print("ok")
+        return EXIT_OK
+    return EXIT_CONSTANT if any(p.constant for p in problems) else EXIT_ERROR
+
+
+# ---- called by git ----------------------------------------------------------------
+
+def cmd_filter_clean(args) -> int:
+    data = sys.stdin.buffer.read()
+    try:
+        out, warning = clean(_repo(), args.path, data)
+    except CsvhError as e:
+        out, warning = data, f"csvh: {e}"
+    if warning:
+        print(warning, file=sys.stderr)
+    sys.stdout.buffer.write(out)
+    return EXIT_OK                     # never fail: git status must keep working
+
+
+def cmd_diff_driver(args) -> int:
+    a = args.args
+    if len(a) != 7:
+        print(f"csvh: {a[0] if a else '?'}: unmerged")
+        return EXIT_OK
+    path, old_file, _, _, new_file, _, _ = a
+
+    def read(p: str) -> bytes:
+        return b"" if p == "/dev/null" else Path(p).read_bytes()
+
+    try:
+        repo = _repo()
+        result = diff_files(repo, path, read(old_file), read(new_file))
+    except CsvhError as e:
+        print(f"csvh diff {path}: cannot compare as a table: {e}")
+        result = None
+    if result is None:
+        sys.stdout.flush()
+        subprocess.run(["git", "diff", "--no-index", "--no-ext-diff", "--", old_file, new_file])
+        return EXIT_OK
+    spec, changes = result
+    print(f"csvh diff {path}  ({spec.name}: {summarize(changes)})")
+    write_changes(Sink(sys.stdout, False, False), spec.schema, changes, "text")
+    return EXIT_OK
+
+
+def cmd_hook(args) -> int:
+    repo = _repo()
+    if args.name == "pre-commit":
+        problems = wf.pre_commit(repo)
+    elif args.name == "pre-push":
+        remote = args.args[0] if args.args else "origin"
+        problems = wf.pre_push(repo, remote, sys.stdin.read().splitlines())
+    else:
+        print(f"csvh: unknown hook {args.name}", file=sys.stderr)
+        return EXIT_USAGE
+    for p in problems:
+        print(f"csvh: {p}", file=sys.stderr)
+    if problems:
+        print(f"csvh: {args.name} refused ({len(problems)} problem(s)); "
+              "see 'csvh check'", file=sys.stderr)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+# ---- parser -----------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="csvh", description="Historized csv tables on top of git.")
+    p.add_argument("--version", action="version", version=f"csvh {__version__}")
+    p.add_argument("--no-pager", action="store_true", help="don't page output")
+    p.add_argument("--color", choices=("auto", "always", "never"), default="auto")
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def cmd(name, func, help_, internal=False):
+        s = sub.add_parser(name, help=argparse.SUPPRESS if internal else help_,
+                           description=help_)
+        s.set_defaults(func=func)
+        return s
+
+    def table(s):
+        s.add_argument("-t", "--table", help="table name (default: the only table)")
+
+    def out(s, formats, default):
+        s.add_argument("--format", choices=formats, default=default)
+        s.add_argument("-o", "--output", metavar="FILE",
+                       help="write to FILE (a bare name goes to .csvh/out/)")
+
+    cmd("install", cmd_install, "register filter, diff driver and hooks in this clone")
+
+    s = cmd("add", cmd_add, "start tracking a csv file as a table")
+    s.add_argument("file")
+    s.add_argument("--key", help="comma separated key column(s)")
+    s.add_argument("--name", help="table name (default: the file name without .csv)")
+    s.add_argument("-m", "--message")
+
+    s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")
+    table(s)
+    s.add_argument("-m", "--message")
+
+    s = cmd("mv", cmd_mv, "move or rename a table's file")
+    table(s)
+    s.add_argument("new_path")
+    s.add_argument("-m", "--message")
+
+    s = cmd("tables", cmd_tables, "list tables")
+    out(s, ("text", "json"), "text")
+
+    cmd("status", cmd_status, "state of each table compared with HEAD")
+
+    s = cmd("show", cmd_show, "the table at a revision or date")
+    table(s)
+    s.add_argument("rev", nargs="?")
+    s.add_argument("--at", metavar="DATE", help="last commit at or before DATE")
+    out(s, ("csv", "json", "table"), "csv")
+
+    s = cmd("log", cmd_log, "commits that changed a table")
+    table(s)
+    s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
+    s.add_argument("--changes", action="store_true", help="show each commit's changes")
+    out(s, ("text", "json"), "text")
+
+    s = cmd("diff", cmd_diff, "row changes between revisions or a revision and the working file")
+    table(s)
+    s.add_argument("revs", nargs="*", metavar="REV")
+    s.add_argument("--summary", action="store_true", help="only counts: +inserted -deleted ~updated")
+    out(s, ("text", "csv", "json"), "text")
+
+    s = cmd("trace", cmd_trace, "history of the rows whose keys are in a csv file")
+    table(s)
+    s.add_argument("--file", required=True, help="csv with the key columns")
+    s.add_argument("revs", nargs="*", metavar="REV")
+    out(s, ("text", "csv", "json"), "text")
+
+    s = cmd("timeline", cmd_timeline, "the whole history as one table of row versions")
+    table(s)
+    s.add_argument("revs", nargs="*", metavar="REV")
+    out(s, ("csv", "json", "table"), "csv")
+
+    s = cmd("compare", cmd_compare, "compare two histories of a table by content")
+    table(s)
+    s.add_argument("rev_a")
+    s.add_argument("rev_b")
+    out(s, ("text", "json"), "text")
+
+    s = cmd("check", cmd_check, "validate committed tables (canonical, keys, fixed properties)")
+    s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
+
+    s = cmd("filter-clean", cmd_filter_clean, "git clean filter", internal=True)
+    s.add_argument("path")
+    s = cmd("diff-driver", cmd_diff_driver, "git diff driver", internal=True)
+    s.add_argument("args", nargs="*")
+    s = cmd("hook", cmd_hook, "git hook", internal=True)
+    s.add_argument("name")
+    s.add_argument("args", nargs="*")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command not in INTERNAL | {"install"}:
+            _warn_missing_drivers()
+        return args.func(args)
+    except ConstantViolation as e:
+        print(f"csvh: error: {e}", file=sys.stderr)
+        return EXIT_CONSTANT
+    except GitError as e:
+        print(f"csvh: error: {e}", file=sys.stderr)
+        return EXIT_GIT
+    except CsvhError as e:
+        print(f"csvh: error: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    except BrokenPipeError:
+        return EXIT_OK
+
+
+def _warn_missing_drivers() -> None:
+    try:
+        repo = Repo.find()
+        if repo.registry() and not repo.drivers_installed():
+            warn("csvh drivers not installed in this clone; run 'csvh install'")
+    except CsvhError:
+        pass

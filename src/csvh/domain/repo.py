@@ -1,0 +1,121 @@
+"""The repository context: work tree root, git, registry, stores."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..algebra import Schema
+from ..gitx import Git
+from ..store import FileStore
+from .errors import DomainError
+from .registry import Registry, TableSpec
+
+CSVH = ".csvh"
+TABLES = ".csvh/tables.json"
+GITIGNORE = ".csvh/.gitignore"
+ATTRIBUTES = ".gitattributes"
+IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
+
+
+def attribute_line(path: str) -> str:
+    return f"/{path} filter=csvh diff=csvh"
+
+
+class Repo:
+    def __init__(self, root: Path, git: Git):
+        self.root = Path(root).resolve()
+        self.git = git
+        self._reg_cache: dict[str, Registry] = {}
+
+    @classmethod
+    def find(cls, cwd: Path | None = None) -> "Repo":
+        cwd = Path(cwd or Path.cwd())
+        top = Git.toplevel(cwd)
+        if top is None:
+            raise DomainError("not inside a git repository "
+                              "(standalone mode without git is not implemented yet)")
+        if (top / CSVH / "HEAD").exists():
+            raise DomainError(f"{top / CSVH} is a csvh v1 repository, which v2 doesn't read; "
+                              "remove it and add the tables again with 'csvh add'")
+        return cls(top, Git(top))
+
+    # ---- paths ----------------------------------------------------------------
+
+    @property
+    def csvh_dir(self) -> Path:
+        return self.root / CSVH
+
+    def rel(self, path: Path | str) -> str:
+        """Posix path relative to the root; error if outside the work tree."""
+        p = Path(path)
+        p = (p if p.is_absolute() else Path.cwd() / p).resolve()
+        try:
+            return p.relative_to(self.root).as_posix()
+        except ValueError:
+            raise DomainError(f"{path} is outside the work tree {self.root}") from None
+
+    def conflict_file(self, name: str) -> Path:
+        return self.csvh_dir / "conflicts" / f"{name}.csv"
+
+    # ---- registry -------------------------------------------------------------
+
+    def registry(self) -> Registry:
+        p = self.root / TABLES
+        return Registry.from_bytes(p.read_bytes() if p.exists() else None, TABLES)
+
+    def registry_at(self, rev: str) -> Registry:
+        oid = self.git.object_id(f"{rev}:{TABLES}")
+        if oid is None:
+            return Registry()
+        if oid not in self._reg_cache:
+            self._reg_cache[oid] = Registry.from_bytes(self.git.blob(oid), f"{rev}:{TABLES}")
+        return self._reg_cache[oid]
+
+    def save_registry(self, reg: Registry) -> None:
+        self.ensure_csvh_dir()
+        (self.root / TABLES).write_bytes(reg.to_bytes())
+
+    def ensure_csvh_dir(self) -> None:
+        self.csvh_dir.mkdir(exist_ok=True)
+        gi = self.root / GITIGNORE
+        have = gi.read_text().splitlines() if gi.exists() else []
+        missing = [d for d in IGNORED_DIRS if d not in have]
+        if missing:
+            gi.write_text("".join(f"{line}\n" for line in have + missing))
+
+    # ---- .gitattributes -------------------------------------------------------
+
+    def _attr_lines(self) -> list[str]:
+        p = self.root / ATTRIBUTES
+        return p.read_text().splitlines() if p.exists() else []
+
+    def add_attribute(self, path: str) -> None:
+        lines = self._attr_lines()
+        if attribute_line(path) not in lines:
+            lines.append(attribute_line(path))
+            (self.root / ATTRIBUTES).write_text("".join(f"{line}\n" for line in lines))
+
+    def remove_attribute(self, path: str) -> None:
+        lines = [line for line in self._attr_lines() if line != attribute_line(path)]
+        (self.root / ATTRIBUTES).write_text("".join(f"{line}\n" for line in lines))
+
+    # ---- tables ---------------------------------------------------------------
+
+    def store(self, spec: TableSpec, path: str | None = None) -> FileStore:
+        if spec.storage != "file":
+            raise DomainError(f"storage {spec.storage!r} is not implemented yet")
+        return FileStore(self.git, self.root, path or spec.path, spec.schema)
+
+    def spec_at(self, name: str, rev: str) -> TableSpec | None:
+        return self.registry_at(rev).tables.get(name)
+
+    def content_id(self, name: str, rev: str) -> str | None:
+        """Blob id of the table at rev, using the path recorded at that rev."""
+        spec = self.spec_at(name, rev)
+        return self.git.object_id(f"{rev}:{spec.path}") if spec else None
+
+    def drivers_installed(self) -> bool:
+        return self.git.config_get("filter.csvh.clean") is not None
+
+    def schema(self, name: str) -> Schema:
+        return self.registry().select(name).schema

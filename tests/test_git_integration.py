@@ -1,0 +1,179 @@
+import json
+
+from conftest import git
+
+from csvh.gitx import parse_unified
+
+
+def test_parse_unified():
+    text = "diff --git a b\n--- a/x\n+++ b/x\n@@ -2 +2,2 @@\n-old\n+new\n+more\n@@ -5,0 +7 @@\n+add\n"
+    h = parse_unified(text)
+    assert [(x.old_start, x.removed, x.new_start, x.added) for x in h] == \
+        [(2, ("old",), 2, ("new", "more")), (5, (), 7, ("add",))]
+
+
+def test_add(repo):
+    assert git("log", "--format=%s", cwd=repo).stdout.strip() == "csvh: add table people"
+    assert git("show", "HEAD:data/people.csv").stdout == "age,id,name\n10,1,a\n20,2,b\n"
+    assert "/data/people.csv filter=csvh diff=csvh" in (repo / ".gitattributes").read_text()
+    assert "out/" in (repo / ".csvh/.gitignore").read_text()
+    reg = json.loads((repo / ".csvh/tables.json").read_text())
+    assert reg["tables"]["people"]["key"] == ["id"]
+    assert reg["tables"]["people"]["columns"] == ["age", "id", "name"]
+    assert (repo / ".git/hooks/pre-commit").exists() and (repo / ".git/hooks/pre-push").exists()
+    assert git("config", "filter.csvh.smudge").stdout.strip() == "cat"
+    # the working file keeps the user's order
+    assert (repo / "data/people.csv").read_text() == "id,name,age\n2,b,20\n1,a,10\n"
+
+
+def test_add_errors(repo, run):
+    (repo / "x.csv").write_text("a,b\n1,2\n1,3\n")
+    code, _, err = run("add", "x.csv", "--key", "a")
+    assert code == 1 and "duplicate key" in err
+    code, _, err = run("add", "data/people.csv", "--key", "id", "--name", "p2")
+    assert code == 1 and "already table" in err
+    code, _, err = run("add", "x.csv", "--key", "zz")
+    assert code == 1 and "key column" in err
+
+
+def test_reorder_is_clean(repo, run):
+    (repo / "data/people.csv").write_text("name,age,id\nb,20,2\na,10,1\n")
+    assert git("status", "--porcelain", cwd=repo).stdout == ""
+    assert "people (data/people.csv): clean" in run("status")[1]
+
+
+def test_diff_views_and_git_diff(repo, run):
+    (repo / "data/people.csv").write_text("id,name,age\n1,a,11\n3,c,30\n")
+    out = run("diff")[1]
+    assert out.splitlines() == ["~ id=1  age: 10 -> 11", "- id=2  age=20, name=b",
+                                "+ id=3  age=30, name=c"]
+    assert run("diff", "--summary")[1] == "+1 -1 ~1\n"
+    assert run("diff", "--format", "csv")[1] == \
+        "age,id,name,_op\n11,1,a,update\n,2,,delete\n30,3,c,insert\n"
+    assert json.loads(run("diff", "--format", "json")[1])[0]["cells"] == \
+        [{"column": "age", "old": "10", "new": "11"}]
+    gd = git("diff", cwd=repo).stdout
+    assert "csvh diff data/people.csv" in gd and "~ id=1  age: 10 -> 11" in gd
+    git("commit", "-qam", "edit", cwd=repo)
+    assert run("diff", "HEAD~1", "HEAD", "--summary")[1] == "+1 -1 ~1\n"
+
+
+def test_invalid_working_file_status_and_commit(repo, run):
+    (repo / "data/people.csv").write_text("id,name,age\n1,a,1\n1,b,2\n")
+    assert git("status", "--porcelain", cwd=repo).returncode == 0    # status keeps working
+    assert "invalid: duplicate key" in run("status")[1]
+    p = git("commit", "-qam", "dup", cwd=repo, check=False)
+    assert p.returncode != 0 and "pre-commit refused" in p.stderr
+    assert git("log", "--format=%s", cwd=repo).stdout.count("\n") == 1
+
+
+def test_log_show_trace_timeline(repo, run):
+    (repo / "data/people.csv").write_text("id,name,age\n1,a,11\n3,c,30\n")
+    git("commit", "-qam", "edit", cwd=repo)
+    log = run("log", "--changes")[1].splitlines()
+    assert "+1 -1 ~1" in log[0] and "edit" in log[0]
+    assert log[1].strip() == "~ id=1  age: 10 -> 11"
+    assert run("show", "HEAD~1")[1] == "age,id,name\n10,1,a\n20,2,b\n"
+    assert "age  id  name" in run("show", "--format", "table")[1]
+    (repo / ".csvh/inbox").mkdir()
+    (repo / ".csvh/inbox/keys.csv").write_text("id\n1\n")
+    tr = run("trace", "--file", "keys.csv")[1].splitlines()     # found in the inbox
+    assert len(tr) == 2 and "+ id=1" in tr[0] and "~ id=1  age: 10 -> 11" in tr[1]
+    code, _, err = run("timeline", "-o", "tl.csv")
+    assert code == 0 and "warning" not in err
+    rows = (repo / ".csvh/out/tl.csv").read_text().splitlines()
+    assert rows[0] == "age,id,name,_valid_from,_valid_to,_from_commit,_to_commit,_delivery"
+    assert len(rows) == 1 + 4
+    assert git("status", "--porcelain", cwd=repo).stdout == ""     # out/ and inbox/ ignored
+
+
+def test_show_errors_exit_codes(repo, run):
+    code, _, err = run("show", "nosuchrev")
+    assert code == 3 and "unknown revision" in err
+
+
+def test_unignored_output_warns(repo, run):
+    code, _, err = run("show", "-o", "./snapshot.csv")
+    assert code == 0 and "may get committed" in err
+
+
+def test_compare(repo, run):
+    git("switch", "-qc", "feat", cwd=repo)
+    (repo / "data/people.csv").write_text("id,name,age\n1,a,10\n2,b,20\n3,c,30\n")
+    git("commit", "-qam", "f1", cwd=repo)
+    git("switch", "-q", "main", cwd=repo)
+    out = run("compare", "main", "feat")[1]
+    assert "common history: 1 state(s)" in out and "0 later state(s) in main, 1 in feat" in out
+
+
+def test_mv_and_rm(repo, run):
+    code, out, err = run("mv", "people/p.csv")
+    assert code == 0, err
+    assert (repo / "people/p.csv").exists() and not (repo / "data/people.csv").exists()
+    assert "/people/p.csv filter=csvh diff=csvh" in (repo / ".gitattributes").read_text()
+    assert git("status", "--porcelain", cwd=repo).stdout == ""
+    assert len(run("log")[1].splitlines()) == 1          # moving doesn't change content
+    code, _, _ = run("rm")
+    assert code == 0 and "people/p.csv" not in (repo / ".gitattributes").read_text()
+    assert "no tables yet" in run("status")[1]
+
+
+def test_mv_refuses_uncommitted_changes(repo, run):
+    (repo / "data/people.csv").write_text("id,name,age\n1,a,99\n")
+    code, _, err = run("mv", "x.csv")
+    assert code == 1 and "uncommitted changes" in err
+
+
+def test_mv_rolls_back_when_commit_fails(repo, run):
+    hook = repo / ".git/hooks/pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    before = (repo / ".csvh/tables.json").read_text()
+    code, _, err = run("mv", "moved.csv")
+    assert code == 3 and "commit failed" in err
+    assert (repo / "data/people.csv").exists() and not (repo / "moved.csv").exists()
+    assert (repo / ".csvh/tables.json").read_text() == before
+    assert git("status", "--porcelain", cwd=repo).stdout == ""
+
+
+def test_check_and_pre_push(repo, run):
+    assert run("check") == (0, "ok\n", "")
+    (repo / "data/people.csv").write_text("id,name,age\n9,z,1\n9,y,2\n")
+    git("-c", "filter.csvh.clean=cat", "commit", "-q", "--no-verify", "-am", "bad", cwd=repo)
+    code, _, err = run("check")
+    assert code == 1 and "duplicate key" in err
+    head = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+    line = f"refs/heads/main {head} refs/heads/main {'0' * 40}\n"
+    p = git("hook", "run", "pre-push", "--to-stdin=/dev/stdin", "--", "origin", "url",
+            cwd=repo, check=False, input=line)
+    if "unknown option" in p.stderr or "usage" in p.stderr:       # old git: call directly
+        import subprocess
+        p = subprocess.run([str(repo / ".git/hooks/pre-push"), "origin", "url"], input=line,
+                           capture_output=True, text=True, cwd=repo)
+    assert p.returncode == 1 and "pre-push refused" in p.stderr
+
+
+def test_constant_violation_detected(repo, run):
+    reg = json.loads((repo / ".csvh/tables.json").read_text())
+    reg["tables"]["people"]["key"] = ["name"]
+    (repo / ".csvh/tables.json").write_text(json.dumps(reg))
+    git("commit", "-q", "--no-verify", "-am", "rekey", cwd=repo)
+    code, _, err = run("check")
+    assert code == 4 and "key changed" in err
+
+
+def test_missing_drivers_warning(repo, run):
+    git("config", "--unset", "filter.csvh.clean", cwd=repo)
+    assert "drivers not installed" in run("status")[2]
+    assert run("install")[0] == 0
+    assert "drivers not installed" not in run("status")[2]
+
+
+def test_outside_git_and_v1_repo(tmp_path, monkeypatch, run):
+    monkeypatch.chdir(tmp_path)
+    code, _, err = run("status")
+    assert code == 1 and "not inside a git repository" in err
+    git("init", "-q", cwd=tmp_path)
+    (tmp_path / ".csvh").mkdir()
+    (tmp_path / ".csvh/HEAD").write_text("ref: refs/heads/main\n")
+    code, _, err = run("status")
+    assert code == 1 and "v1 repository" in err

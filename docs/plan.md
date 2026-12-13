@@ -26,7 +26,8 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
 
 ### 1. History lives in git (option A)
 - **Inside a git repo:** each table is a normal tracked file, and csvh hooks into git through `.gitattributes`:
-  - a **clean filter**, `csvh filter-clean`, stores the canonical form. An edit that only reorders rows or columns is then "no change" to git itself (`git status` and `git diff` stay quiet).
+  - a **clean filter**, `csvh filter-clean`, stores the canonical form. An edit that only reorders rows or columns is then "no change" to git itself (`git status` and `git diff` stay quiet). The filter **never fails**: git also runs it for `git status`, and a failing filter marked `required` would make `git status` die while a table is half-edited. Invalid data (duplicate keys, wrong columns) passes through unchanged with a warning, and the **pre-commit hook** refuses the commit (see 10).
+  - `csvh install` also sets `filter.csvh.smudge = cat` and `filter.csvh.required = true`. Without an explicit smudge command, a required filter makes git unable to check the file out.
   - a **diff driver** makes `git diff` / `git log -p` show row and cell diffs instead of line diffs.
   - a **merge driver** merges by key: a 3-way merge per key and column, with conflicts reported per cell.
 - `.gitattributes` is versioned. The driver definitions belong in `.git/config`, so every clone runs `csvh install` once.
@@ -169,6 +170,7 @@ src/csvh/
   workflows/  L4  add, rm, mv, deliveries, stage/checkout, history views, check, resolve, install
   entry/      L5  cli, git drivers (clean/diff/merge), hooks
 ```
+- **Table-management commands are atomic.** `add`, `rm` and `mv` restore the files they changed and unstage everything if their commit fails. `mv` requires the table to be committed and unchanged since HEAD, so its commit is a pure move.
 - **Imports only go downward.** `algebra` and `csvio` must not import `gitx`, and `store` and `gitx` are siblings above `algebra`, with `store` allowed to use `gitx`. `tests/test_layers.py` parses each module's imports with `ast` and fails if any import goes upward or sideways in a way that isn't allowed. There are no extra dependencies.
 - **Each subpackage exposes its public API in `__init__.py`.** Other layers import only from there, never from a subpackage's internal modules (the test checks this as well).
 - **Git filters start as one process per file** (`filter.csvh.clean = csvh filter-clean %f`). The driver code in `entry` stays a thin wrapper around a `domain` function that takes a path and an input stream and returns canonical bytes. Switching later to the long-running protocol (`filter.<name>.process`) then only changes `entry` and the config that `csvh install` writes.
@@ -198,13 +200,13 @@ src/csvh/
     | 12 | add-add | age | | 30 | 31 | |
 
   It then exits non-zero, so git marks the path as unmerged.
-- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The clean filter refuses to stage a table while its conflict file exists, so an unresolved merge can't be `git add`ed by accident.
+- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The pre-commit hook refuses a commit while a table's conflict file exists, so an unresolved merge can't be committed by accident.
 - **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
 - The `_` prefix is the same configurable prefix as `_op` in change sets.
 
 ### 10. Guarding against clones without `csvh install`
 git can't require a filter, so a clone without `csvh install` would commit tables unsorted, and the order-independence would be lost for everybody.
-- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every delivery record must match its commit: replaying the delivery on the parent gives the recorded table. It exits non-zero on violations. `csvh install` adds it as a **pre-push hook**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
+- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every delivery record must match its commit: replaying the delivery on the parent gives the recorded table. It exits non-zero on violations (4 if a fixed property changed, 1 otherwise). `csvh install` adds a **pre-commit hook**, which checks the staged tables and pending conflicts, and a **pre-push hook**, which checks the commits being pushed. Existing hooks not written by csvh are left alone with a warning. The README shows how to run `csvh check` in **CI**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
 - **Warning on every csvh command:** if the repo has tables but `.git/config` lacks the csvh filter or drivers, csvh prints `warning: csvh drivers not installed in this clone; run 'csvh install'` to stderr and then continues.
 
 ### 11. Command reference
@@ -213,7 +215,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | Group | Command | Purpose |
 |---|---|---|
 | setup | `csvh init` | standalone only: create `.csvh/` with its own git repo in `.csvh/git` |
-| | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-push `check`, post-checkout/post-merge for sharded tables) |
+| | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
 | tables | `csvh add <file> --key … [--storage file\|sharded]` | start tracking a table |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
