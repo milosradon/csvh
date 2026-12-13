@@ -117,6 +117,10 @@ class Git:
             raise GitError(f"git {args[0]} failed: {err}" if err else f"git {args[0]} failed")
         return p
 
+    def passthrough(self, *args: str) -> int:
+        """Run git with the terminal attached (for `csvh git ...`); returns its exit code."""
+        return subprocess.run(["git", *args], cwd=self.cwd, env=self.env).returncode
+
     def out(self, *args: str, **kw) -> str:
         return self.run(*args, **kw).stdout.decode()
 

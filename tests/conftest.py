@@ -29,11 +29,15 @@ def git(*args, cwd=None, check=True, input=None):
 
 
 @pytest.fixture
-def run(capsys):
-    """Run the csvh CLI in-process; returns (exit code, stdout, stderr)."""
+def run(capfd):
+    """Run the csvh CLI in-process; returns (exit code, stdout, stderr).
+
+    Captures at file-descriptor level, so output of subprocesses (csvh git) counts.
+    """
     def _run(*args):
+        capfd.readouterr()
         code = main(["--no-pager", *args])
-        out, err = capsys.readouterr()
+        out, err = capfd.readouterr()
         return code, out, err
     return _run
 

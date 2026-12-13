@@ -171,7 +171,7 @@ def test_missing_drivers_warning(repo, run):
 def test_outside_git_and_v1_repo(tmp_path, monkeypatch, run):
     monkeypatch.chdir(tmp_path)
     code, _, err = run("status")
-    assert code == 1 and "not inside a git repository" in err
+    assert code == 1 and "not inside a git repository" in err and "csvh init" in err
     git("init", "-q", cwd=tmp_path)
     (tmp_path / ".csvh").mkdir()
     (tmp_path / ".csvh/HEAD").write_text("ref: refs/heads/main\n")

@@ -14,6 +14,7 @@ CSVH = ".csvh"
 TABLES = ".csvh/tables.json"
 GITIGNORE = ".csvh/.gitignore"
 ATTRIBUTES = ".gitattributes"
+STANDALONE_GIT = ".csvh/git"
 IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
 
 
@@ -22,22 +23,49 @@ def attribute_line(path: str) -> str:
 
 
 class Repo:
-    def __init__(self, root: Path, git: Git):
+    def __init__(self, root: Path, git: Git, standalone: bool = False):
         self.root = Path(root).resolve()
         self.git = git
+        self.standalone = standalone
         self._reg_cache: dict[str, Registry] = {}
 
     @classmethod
+    def standalone_at(cls, root: Path) -> "Repo":
+        root = Path(root).resolve()
+        return cls(root, Git(root, git_dir=root / STANDALONE_GIT, work_tree=root), True)
+
+    @classmethod
     def find(cls, cwd: Path | None = None) -> "Repo":
-        cwd = Path(cwd or Path.cwd())
+        """The closest repository above cwd: a standalone csvh root or a git work tree."""
+        cwd = Path(cwd or Path.cwd()).resolve()
+        for d in (cwd, *cwd.parents):
+            if (d / CSVH / "HEAD").exists():
+                raise DomainError(f"{d / CSVH} is a csvh v1 repository, which v2 doesn't read; "
+                                  "remove it and add the tables again with 'csvh add'")
+            if (d / STANDALONE_GIT / "HEAD").exists():
+                return cls.standalone_at(d)
+            if (d / ".git").exists():
+                break
         top = Git.toplevel(cwd)
         if top is None:
-            raise DomainError("not inside a git repository "
-                              "(standalone mode without git is not implemented yet)")
-        if (top / CSVH / "HEAD").exists():
-            raise DomainError(f"{top / CSVH} is a csvh v1 repository, which v2 doesn't read; "
-                              "remove it and add the tables again with 'csvh add'")
+            raise DomainError("not inside a git repository or a csvh repository; "
+                              "run 'csvh init' to create a standalone one")
         return cls(top, Git(top))
+
+    @classmethod
+    def init_standalone(cls, root: Path) -> "Repo":
+        """Create a standalone repository: git dir in .csvh/git, work tree = root."""
+        root = Path(root).resolve()
+        if Git.toplevel(root) is not None:
+            raise DomainError(f"{root} is inside a git repository; "
+                              "use 'csvh add' there instead of 'csvh init'")
+        if (root / STANDALONE_GIT).exists() or (root / CSVH / "HEAD").exists():
+            raise DomainError(f"a csvh repository already exists in {root}")
+        root.mkdir(parents=True, exist_ok=True)
+        repo = cls.standalone_at(root)
+        repo.ensure_csvh_dir()           # .gitignore lists git/ before git sees it
+        repo.git.run("init", "-q", "-b", "main")
+        return repo
 
     # ---- paths ----------------------------------------------------------------
 

@@ -87,6 +87,14 @@ def install(repo: Repo, command: list[str]) -> list[str]:
     return msgs
 
 
+def init(root: Path, command: list[str]) -> tuple[Repo, list[str]]:
+    """Create a standalone repository (no surrounding git repository)."""
+    repo = Repo.init_standalone(root)
+    msgs = [f"initialized a standalone csvh repository in {repo.root} "
+            f"(git dir: .csvh/git; use 'csvh git ...' for git commands)"]
+    return repo, msgs + install(repo, command)
+
+
 def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
               message: str | None = None, install_command: list[str] | None = None
               ) -> tuple[TableSpec, list[str]]:

@@ -18,6 +18,7 @@ from .output import (Sink, change_json, change_text, input_path, open_sink, warn
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT = 0, 1, 2, 3, 4
 INTERNAL = {"filter-clean", "diff-driver", "hook"}
+NO_REPO_NEEDED = INTERNAL | {"install", "init", "git"}
 
 
 def install_command() -> list[str]:
@@ -42,6 +43,18 @@ def _short_date(iso: str) -> str:
 
 
 # ---- setup & tables -----------------------------------------------------------------
+
+def cmd_init(args) -> int:
+    _, msgs = wf.init(Path(args.dir), install_command())
+    for m in msgs:
+        print(m)
+    return EXIT_OK
+
+
+def cmd_git(args) -> int:
+    """Run git on the repository csvh uses (needed in standalone mode)."""
+    return _repo().git.passthrough(*args.args)
+
 
 def cmd_install(args) -> int:
     for m in wf.install(_repo(), install_command()):
@@ -89,7 +102,8 @@ def cmd_tables(args) -> int:
 def cmd_status(args) -> int:
     repo = _repo()
     branch = repo.git.run("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout
-    print(f"on branch {branch.decode().strip() or '(detached)'}")
+    mode = " (standalone repository in .csvh/git)" if repo.standalone else ""
+    print(f"on branch {branch.decode().strip() or '(detached)'}{mode}")
     items = wf.status(repo)
     if not items:
         print("no tables yet; add one with 'csvh add <file> --key ...'")
@@ -312,6 +326,12 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("-o", "--output", metavar="FILE",
                        help="write to FILE (a bare name goes to .csvh/out/)")
 
+    s = cmd("init", cmd_init, "create a standalone csvh repository (outside any git repository)")
+    s.add_argument("dir", nargs="?", default=".")
+
+    s = cmd("git", cmd_git, "run git on csvh's repository (for standalone repositories)")
+    s.add_argument("args", nargs=argparse.REMAINDER)
+
     cmd("install", cmd_install, "register filter, diff driver and hooks in this clone")
 
     s = cmd("add", cmd_add, "start tracking a csv file as a table")
@@ -385,7 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in INTERNAL | {"install"}:
+        if args.command not in NO_REPO_NEEDED:
             _warn_missing_drivers()
         return args.func(args)
     except ConstantViolation as e:
