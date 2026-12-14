@@ -7,7 +7,7 @@ from pathlib import Path
 from ..algebra import Schema
 from .. import gitx
 from ..gitx import GitRepo, ObjectReader
-from ..store import FileStore
+from ..store import FileTable
 from .errors import DomainError
 from .registry import Registry, TableSpec
 
@@ -158,10 +158,10 @@ class Repo:
 
     # ---- tables ---------------------------------------------------------------
 
-    def store(self, spec: TableSpec, path: str | None = None) -> FileStore:
+    def store(self, spec: TableSpec, path: str | None = None) -> FileTable:
         if spec.storage != "file":
             raise DomainError(f"storage {spec.storage!r} is not implemented yet")
-        return FileStore(self.git, self.objects, self.root, path or spec.path, spec.schema)
+        return FileTable(self.git, self.objects, self.root, path or spec.path, spec.schema)
 
     def spec_at(self, name: str, rev: str) -> TableSpec | None:
         return self.registry_at(rev).tables.get(name)

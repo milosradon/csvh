@@ -36,7 +36,7 @@ def canonical_bytes(schema: Schema, data: bytes, source: str) -> bytes:
     return to_bytes(schema.columns, rows_canonicalize(schema, header, rows, what=source))
 
 
-class FileStore:
+class FileTable:
     """One table stored as a single tracked csv file at ``path`` (relative to the root)."""
 
     def __init__(self, git: GitRepo, objects: ObjectReader, root: Path, path: str,
