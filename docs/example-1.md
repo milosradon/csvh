@@ -1,0 +1,536 @@
+# Example 1: a price list fed by supplier deliveries
+
+This example follows one table through about a month of real work. A shop
+keeps its price list in a git repository. Prices change in two ways: someone
+edits the file by hand, or a supplier sends a csv file that is applied as a
+**delivery**. Along the way you will see:
+
+- how csvh plugs into an ordinary git repository,
+- why reordering rows or columns is not a change,
+- the four kinds of delivery: `upsert`/`update`/`insert`/`delete`, `apply`,
+  and `snapshot`,
+- the views that answer "what changed, when, and where did it come from?"
+
+All output below is real csvh output. csvh's canonical csv uses `;` as the
+separator, and so do all the files in this example.
+
+---
+
+## 1. Set up
+
+Start with a git repository and a csv file. The rows and columns can be in any
+order:
+
+```
+$ git init -b main shop && cd shop
+$ mkdir data
+$ cat data/prices.csv
+sku;name;price;currency
+B-200;Bolt M8;0.40;CHF
+A-100;Nut M8;0.15;CHF
+C-300;Washer M8;0.05;CHF
+```
+
+Register csvh's git drivers once per clone, then start tracking the file as a
+table. `--key` names the column(s) that identify a row:
+
+```
+$ csvh install
+registered the csvh filter, diff and merge drivers in the git config
+installed the pre-commit hook
+installed the pre-push hook
+
+$ csvh add data/prices.csv --key sku -m "Track the price list"
+added table prices (data/prices.csv, 3 rows, key: sku)
+```
+
+`csvh add` made one ordinary git commit. It wrote two small files that make the
+table work with git:
+
+```
+$ cat .gitattributes
+/data/prices.csv filter=csvh diff=csvh merge=csvh
+
+$ cat .csvh/tables.json
+{
+  "format": 2,
+  "tables": {
+    "prices": {
+      "columns": ["currency", "name", "price", "sku"],
+      "keep_originals": false,
+      "key": ["sku"],
+      "path": "data/prices.csv",
+      "storage": "file"
+    }
+  }
+}
+```
+
+(`tables.json` is shown here with its lists folded onto one line.)
+
+The `.gitattributes` line routes the file through csvh's **clean filter**,
+**diff driver** and **merge driver**. The clean filter is why the committed
+version looks different from the file on disk:
+
+```
+$ git show HEAD:data/prices.csv          # what git stores: canonical form
+currency;name;price;sku
+CHF;Nut M8;0.15;A-100
+CHF;Bolt M8;0.40;B-200
+CHF;Washer M8;0.05;C-300
+
+$ cat data/prices.csv                    # your working file: untouched
+sku;name;price;currency
+B-200;Bolt M8;0.40;CHF
+A-100;Nut M8;0.15;CHF
+C-300;Washer M8;0.05;CHF
+```
+
+Git stores the **canonical form**: columns sorted by name, rows sorted by
+key. Your working file keeps whatever order you like.
+
+> The key, the column set and the table name are fixed once the table is
+> added. Choose the key carefully: it decides how rows are matched in diffs,
+> deliveries and merges.
+
+## 2. Order doesn't matter
+
+Open the file in a spreadsheet, sort it by price, move the columns around and
+save:
+
+```
+$ cat data/prices.csv
+price;sku;currency;name
+0.05;C-300;CHF;Washer M8
+0.40;B-200;CHF;Bolt M8
+0.15;A-100;CHF;Nut M8
+
+$ git status --short
+
+$ csvh status
+on branch main
+prices (data/prices.csv): clean
+```
+
+Neither git nor csvh sees a change. The canonical form of the file hasn't
+changed, so for git it is the same blob.
+
+## 3. Edit by hand
+
+Now change a value: the bolt costs 0.42, not 0.40.
+
+```
+$ csvh status
+on branch main
+prices (data/prices.csv): modified +0 -0 ~1
+
+$ csvh diff
+~ sku=B-200  price: 0.40 -> 0.42
+```
+
+The diff is about **rows and cells**, not lines. `+` is an inserted row, `-`
+a deleted one, `~` an updated one. Plain `git diff` shows the same thing,
+because it goes through csvh's diff driver:
+
+```
+$ git diff
+csvh diff data/prices.csv  (prices: +0 -0 ~1)
+~ sku=B-200  price: 0.40 -> 0.42
+```
+
+Commit with plain git, as you would any other file:
+
+```
+$ git commit -am "Bolt price correction"
+```
+
+## 4. The first delivery
+
+Suppliers send files. Put incoming files in `.csvh/inbox/`. Git ignores that
+folder, so delivery files never end up in a commit by accident:
+
+```
+$ cat .csvh/inbox/week10.csv
+sku;price
+A-100;0.16
+D-400;0.90
+```
+
+A delivery file is a **change set**: it can hold any subset of the table's
+columns, but it must include the key. Always try a delivery with `--dry`
+first. It checks the file and shows the effect without writing anything:
+
+```
+$ csvh upsert --file week10.csv --dry
+~ sku=A-100  price: 0.15 -> 0.16
++ sku=D-400  currency='', name='', price=0.90
++1 -0 ~1  (dry run: nothing written)
+```
+
+The dry run catches a problem. `D-400` is a new product, and the file only
+has a price for it, so its name and currency would be empty. For an existing
+row, missing columns keep their values. A new row has no values to keep. Ask
+the supplier for full rows:
+
+```
+$ cat .csvh/inbox/week10.csv
+sku;name;price;currency
+A-100;Nut M8;0.16;CHF
+D-400;Hex key 5mm;0.90;CHF
+
+$ csvh upsert --file week10.csv --dry
+~ sku=A-100  price: 0.15 -> 0.16
++ sku=D-400  currency=CHF, name=Hex key 5mm, price=0.90
++1 -0 ~1  (dry run: nothing written)
+```
+
+That looks right. Deliver it. `--label` names the source, `-m` sets the
+commit message:
+
+```
+$ csvh upsert --file week10.csv --label supplier-x -m "Supplier X, week 10"
+delivered 20260309T070000Z-d1aa05-supplier-x to prices: +1 -0 ~1 (commit 88fc74024c)
+```
+
+`week10.csv` is a bare file name that isn't in the current directory, so
+csvh looked for it in `.csvh/inbox/`. After the delivery, the file moves to
+`.csvh/inbox/applied/`:
+
+```
+$ ls .csvh/inbox .csvh/inbox/applied
+.csvh/inbox:
+applied
+
+.csvh/inbox/applied:
+week10.csv
+```
+
+**A delivery is exactly one commit.** It contains the new table and a
+**delivery record**:
+
+```
+$ git show --stat --format=%s HEAD
+Supplier X, week 10
+
+ .../prices/20260309T070000Z-d1aa05-supplier-x.json    | 19 +++++++++++++++++++
+ .../20260309T070000Z-d1aa05-supplier-x.keys.csv       |  3 +++
+ data/prices.csv                                       |  3 ++-
+ 3 files changed, 24 insertions(+), 1 deletion(-)
+```
+
+The record name is `<time>-<first 6 hex of the file's sha256>-<label>`. The
+record says what was delivered and where it came from:
+
+```
+$ cat .csvh/deliveries/prices/20260309T070000Z-d1aa05-supplier-x.json
+{
+  "columns": ["currency", "name", "price", "sku"],
+  "command": "upsert",
+  "format": 1,
+  "had_op_column": false,
+  "keys": "listed",
+  "op": "upsert",
+  "provenance": {
+    "delivered_at": "2026-03-09T07:00:00Z",
+    "filename": "week10.csv",
+    "label": "supplier-x",
+    "sha256": "d1aa05b1840c5b135db8413af838d19d0c1a13c75d4b6faa1fc32626578ebe40"
+  }
+}
+```
+
+The record doesn't store the delivered values. It stores the command, the
+columns and, in the `.keys.csv` file, which keys were delivered. Together
+with the table at that commit, this is enough to rebuild the delivered file
+exactly (see [section 7](#7-delivery-records)). The sha256 identifies the
+original file.
+
+## 5. More kinds of delivery
+
+### delete
+
+A delete file needs only the key column:
+
+```
+$ cat .csvh/inbox/discontinued.csv
+sku
+C-300
+
+$ csvh delete --file discontinued.csv --label supplier-x
+delivered 20260312T130000Z-9815d1-supplier-x to prices: +0 -1 ~0 (commit e627844eb9)
+```
+
+Without `-m`, csvh writes a commit message from the command, the file name and
+the counts.
+
+### apply: several operations in one file
+
+When one file mixes operations, add an `_op` column and use `apply`:
+
+```
+$ cat .csvh/inbox/week11.csv
+sku;name;price;currency;_op
+E-500;Spring washer M8;0.07;CHF;insert
+A-100;Nut M8;0.17;CHF;update
+D-400;;;;delete
+
+$ csvh apply --file week11.csv --label supplier-x
+delivered 20260316T070000Z-b48600-supplier-x to prices: +1 -1 ~1 (commit b2991973c7)
+```
+
+`_op` can be `insert`, `update`, `upsert` or `delete`. The row commands
+(`insert`, `update`, `upsert`, `delete`) reject a file that has an `_op`
+column. Mixed operations belong in `apply`.
+
+### When a delivery doesn't fit
+
+Each operation checks its precondition: `insert` needs a new key, `update`
+and `delete` need an existing one. If any row fails, nothing is written:
+
+```
+$ csvh insert --file bad.csv
+csvh: error: insert: key already exists (sku=A-100)
+```
+
+(`append` is an alias of `insert`. Row order has no meaning, so there is no
+"end" to append to.)
+
+### snapshot: the supplier sends the whole list
+
+Sometimes a supplier sends the complete list instead of changes. `snapshot`
+replaces the table: rows missing from the file are deleted. The dry run is
+especially useful here, because the file doesn't say what it changes:
+
+```
+$ cat .csvh/inbox/full-2026-04.csv
+sku;name;price;currency
+A-100;Nut M8;0.18;CHF
+B-200;Bolt M8;0.42;CHF
+E-500;Spring washer M8;0.07;CHF
+F-600;Lock nut M8;0.25;CHF
+
+$ csvh snapshot --file full-2026-04.csv --label supplier-x --dry
+~ sku=A-100  price: 0.17 -> 0.18
++ sku=F-600  currency=CHF, name=Lock nut M8, price=0.25
++1 -0 ~1  (dry run: nothing written)
+
+$ csvh snapshot --file full-2026-04.csv --label supplier-x -m "Supplier X, full list April"
+delivered 20260401T060000Z-fe4019-supplier-x to prices: +1 -0 ~1 (commit 81ba1b3005)
+```
+
+A snapshot file must have exactly the table's columns. Its delivery record
+keeps only provenance, because the delivered file *is* the resulting table.
+
+## 6. Looking at the history
+
+### log
+
+`csvh log` lists the commits that changed the table, with row counts. It
+tells deliveries apart from hand edits:
+
+```
+$ csvh log
+81ba1b3005  2026-04-01 08:00  +1 -0 ~1         Supplier X, full list April  (delivery 20260401T060000Z-fe4019-supplier-x)
+b2991973c7  2026-03-16 08:00  +1 -1 ~1         apply week11.csv: +1 -1 ~1  (delivery 20260316T070000Z-b48600-supplier-x)
+e627844eb9  2026-03-12 14:00  +0 -1 ~0         delete discontinued.csv: +0 -1 ~0  (delivery 20260312T130000Z-9815d1-supplier-x)
+88fc74024c  2026-03-09 08:00  +1 -0 ~1         Supplier X, week 10  (delivery 20260309T070000Z-d1aa05-supplier-x)
+b4298d179d  2026-03-03 10:00  +0 -0 ~1         Bolt price correction  (edit)
+6329371d9c  2026-03-02 09:00  +3 -0 ~0         Track the price list  (edit)
+```
+
+Add `--changes` to see the rows behind the counts:
+
+```
+$ csvh log --changes
+81ba1b3005  2026-04-01 08:00  +1 -0 ~1         Supplier X, full list April  (delivery 20260401T060000Z-fe4019-supplier-x)
+    ~ sku=A-100  price: 0.17 -> 0.18
+    + sku=F-600  currency=CHF, name=Lock nut M8, price=0.25
+b2991973c7  2026-03-16 08:00  +1 -1 ~1         apply week11.csv: +1 -1 ~1  (delivery 20260316T070000Z-b48600-supplier-x)
+    ~ sku=A-100  price: 0.16 -> 0.17
+    - sku=D-400  currency=CHF, name=Hex key 5mm, price=0.90
+    + sku=E-500  currency=CHF, name=Spring washer M8, price=0.07
+...
+```
+
+### show: the table at any point
+
+`show` prints the table at a revision, or at a date with `--at`. Its default
+output is csv. `--format table` aligns the columns for reading in a terminal:
+
+```
+$ csvh show --format table
+currency  name              price  sku
+--------  ----------------  -----  -----
+CHF       Nut M8            0.18   A-100
+CHF       Bolt M8           0.42   B-200
+CHF       Spring washer M8  0.07   E-500
+CHF       Lock nut M8       0.25   F-600
+
+$ csvh show --at 2026-03-10 --format table
+currency  name         price  sku
+--------  -----------  -----  -----
+CHF       Nut M8       0.16   A-100
+CHF       Bolt M8      0.42   B-200
+CHF       Washer M8    0.05   C-300
+CHF       Hex key 5mm  0.90   D-400
+```
+
+### diff between any two states
+
+`csvh diff` takes git revisions. With no revision it compares HEAD with the
+working file, as in section 3:
+
+```
+$ csvh diff HEAD~3 HEAD
+~ sku=A-100  price: 0.16 -> 0.18
+- sku=C-300  currency=CHF, name=Washer M8, price=0.05
+- sku=D-400  currency=CHF, name=Hex key 5mm, price=0.90
++ sku=E-500  currency=CHF, name=Spring washer M8, price=0.07
++ sku=F-600  currency=CHF, name=Lock nut M8, price=0.25
+
+$ csvh diff HEAD~3 HEAD --summary
++2 -2 ~1
+```
+
+With `--format csv`, the diff is itself a change set with an `_op` column.
+`csvh apply` can apply it to another copy of the table:
+
+```
+$ csvh diff HEAD~1 HEAD --format csv
+currency;name;price;sku;_op
+CHF;Nut M8;0.18;A-100;update
+CHF;Lock nut M8;0.25;F-600;insert
+```
+
+### trace: the story of particular rows
+
+`trace` reads a csv with key columns and lists every change to those rows.
+Keep the key file in the inbox too. A file anywhere else in the work tree
+would trigger csvh's warning that it "may get committed":
+
+```
+$ cat .csvh/inbox/keys.csv
+sku
+A-100
+
+$ csvh trace --file keys.csv
+6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
+88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
+b2991973c7  2026-03-16 08:00  ~ sku=A-100  price: 0.16 -> 0.17  (delivery 20260316T070000Z-b48600-supplier-x)
+81ba1b3005  2026-04-01 08:00  ~ sku=A-100  price: 0.17 -> 0.18  (delivery 20260401T060000Z-fe4019-supplier-x)
+```
+
+### timeline: the whole history as one table
+
+`timeline` turns the history into one table of **row versions**. Each version
+has the time span it was valid for, the commits that started and ended it, and
+the delivery that created it. Here it is cut down to a few columns (the full
+output also has `currency`, `_from_commit` and `_to_commit`):
+
+```
+$ csvh timeline | cut -d';' -f2-6,9
+name;price;sku;_valid_from;_valid_to;_delivery
+Nut M8;0.15;A-100;2026-03-02T09:00:00+01:00;2026-03-09T08:00:00+01:00;
+Nut M8;0.16;A-100;2026-03-09T08:00:00+01:00;2026-03-16T08:00:00+01:00;20260309T070000Z-d1aa05-supplier-x
+Nut M8;0.17;A-100;2026-03-16T08:00:00+01:00;2026-04-01T08:00:00+02:00;20260316T070000Z-b48600-supplier-x
+Nut M8;0.18;A-100;2026-04-01T08:00:00+02:00;;20260401T060000Z-fe4019-supplier-x
+Bolt M8;0.40;B-200;2026-03-02T09:00:00+01:00;2026-03-03T10:00:00+01:00;
+Bolt M8;0.42;B-200;2026-03-03T10:00:00+01:00;;
+Washer M8;0.05;C-300;2026-03-02T09:00:00+01:00;2026-03-12T14:00:00+01:00;
+Hex key 5mm;0.90;D-400;2026-03-09T08:00:00+01:00;2026-03-16T08:00:00+01:00;20260309T070000Z-d1aa05-supplier-x
+Spring washer M8;0.07;E-500;2026-03-16T08:00:00+01:00;;20260316T070000Z-b48600-supplier-x
+Lock nut M8;0.25;F-600;2026-04-01T08:00:00+02:00;;20260401T060000Z-fe4019-supplier-x
+```
+
+An empty `_valid_to` means the version is still current. An empty `_delivery`
+means the version came from a hand edit. This table is a good starting point
+for a spreadsheet, pandas or SQL, for example "what was the price of A-100 on
+March 20?".
+
+### Writing views to files
+
+Every view prints to stdout. `-o NAME` with a bare name writes to
+`.csvh/out/NAME` instead. Git ignores that folder too:
+
+```
+$ csvh timeline -o timeline.csv
+$ ls .csvh/out
+timeline.csv
+```
+
+## 7. Delivery records
+
+`csvh delivery show <id>` rebuilds a delivered file from its record. A unique
+prefix of the name is enough:
+
+```
+$ csvh delivery show 20260309
+currency;name;price;sku
+CHF;Nut M8;0.16;A-100
+CHF;Hex key 5mm;0.90;D-400
+
+$ csvh delivery show 20260316
+currency;name;price;sku;_op
+CHF;Nut M8;0.17;A-100;update
+;;;D-400;delete
+CHF;Spring washer M8;0.07;E-500;insert
+```
+
+This is the *delivered* change set: what the supplier sent, in canonical
+order. It can differ from the *effective* change set, meaning what actually
+changed in the table. A row that is delivered with the values it already has
+is part of the delivery but doesn't change anything. The April snapshot is an
+example: it delivered four rows, but `log` shows only two changes.
+
+```
+$ csvh delivery show 20260401 --format table
+currency  name              price  sku
+--------  ----------------  -----  -----
+CHF       Nut M8            0.18   A-100
+CHF       Bolt M8           0.42   B-200
+CHF       Spring washer M8  0.07   E-500
+CHF       Lock nut M8       0.25   F-600
+```
+
+If you need the original bytes as well, add the table with
+`--keep-originals`. csvh then also commits each delivered file under
+`.csvh/originals/`.
+
+## 8. Checking the history
+
+`csvh check` verifies the committed history. Every table must be canonical,
+with the recorded columns and unique keys. Every delivery record must match
+its commit: replaying the delivery on the parent commit must give exactly the
+committed table.
+
+```
+$ csvh check
+ok
+```
+
+The pre-commit and pre-push hooks that `csvh install` set up run the same
+checks on what you commit and push. Run `csvh check` in CI as well. CI also
+catches clones that never ran `csvh install` (see example 2).
+
+---
+
+## Cheat sheet
+
+| Task | Command |
+|---|---|
+| once per clone | `csvh install` |
+| start tracking a csv | `csvh add FILE --key COLS [-m MSG]` |
+| is the working file changed? | `csvh status`, `csvh diff` |
+| commit a hand edit | `git commit -am MSG` |
+| try a delivery | `csvh upsert\|update\|insert\|delete\|apply\|snapshot --file F --dry` |
+| deliver | same, without `--dry`; add `--label SOURCE`, `-m MSG` |
+| history | `csvh log [--changes]` |
+| the table back then | `csvh show REV`, `csvh show --at DATE` |
+| what changed between two states | `csvh diff A B [--summary] [--format csv]` |
+| history of some rows | `csvh trace --file KEYS.csv` |
+| history as data | `csvh timeline [-o FILE]` |
+| what did a delivery contain? | `csvh delivery show ID` |
+| is the history sound? | `csvh check` |
+
+Next: [example 2](example-2.md) covers branches, merges, conflicts, comparing
+histories, new clones and standalone mode.
