@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .. import gitx
 from .repo import Repo
 
 
@@ -35,7 +36,7 @@ def content_states(repo: Repo, name: str, rev: str) -> list[State]:
     """The table's successive contents along rev's first-parent history."""
     out: list[State] = []
     prev: object = object()
-    for e in repo.git.log(repo.git.resolve(rev)):
+    for e in gitx.log(repo.git, gitx.resolve(repo.git, rev)):
         cid = repo.content_id(name, e.commit)
         if cid is not None and cid != prev:
             out.append(State(e.commit, e.date, e.subject, cid))

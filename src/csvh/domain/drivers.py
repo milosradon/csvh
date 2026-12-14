@@ -6,7 +6,7 @@ import io
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import CsvhError
+from .. import CsvhError, gitx
 from ..algebra import Conflict, RowChange, canonicalize, conflict_table, diff_rows, merge3
 from ..csvio import read_csv, to_bytes
 from ..store import canonical_bytes, parse_canonical
@@ -71,7 +71,7 @@ def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> 
     A table that can't be read as a table (e.g. its schema differs between the
     sides) is merged as text, leaving git's conflict markers.
     """
-    data, n = repo.git.merge_file(str(ours), str(base), str(theirs))
+    data, n = gitx.merge_file(repo.git, str(ours), str(base), str(theirs))
     try:
         spec = repo.registry().by_path(path)
     except CsvhError as e:

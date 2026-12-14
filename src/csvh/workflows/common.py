@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import gitx
 from ..algebra import summarize
 from ..domain import WORKING, DomainError, Repo, TableSpec, diff
 
@@ -38,15 +39,16 @@ class Undo:
             else:
                 (root / p).write_bytes(data)
         paths = sorted(self.staged)
-        if git.head():
-            git.run("reset", "-q", "--", *paths, check=False)
+        if gitx.head(git):
+            gitx.run(git, "reset", "-q", "--", *paths, check=False)
         else:
-            git.run("rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *paths, check=False)
+            gitx.run(git, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *paths,
+                     check=False)
         return False
 
 
 def require_committed_and_clean(repo: Repo, spec: TableSpec) -> None:
-    head = repo.git.head()
+    head = gitx.head(repo.git)
     if not head or repo.content_id(spec.name, head) is None:
         raise DomainError(f"table {spec.name} is not committed yet")
     if not (repo.root / spec.path).exists():

@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import IO
 
+from .. import gitx
 from ..algebra import DELETE, INSERT, Row, RowChange, Schema, effective_changeset
 from ..csvio import write_csv
 from ..domain import DomainError, Repo
@@ -31,7 +32,8 @@ def warn_if_unignored(repo: Repo | None, path: Path) -> None:
         rel = path.resolve().relative_to(repo.root).as_posix()
     except ValueError:
         return                                        # outside the work tree
-    if repo.registry().by_path(rel) or repo.git.is_ignored(path) or repo.git.is_tracked(rel):
+    if (repo.registry().by_path(rel) or gitx.is_ignored(repo.git, path)
+            or gitx.is_tracked(repo.git, rel)):
         return
     warn(f"{rel} is inside the work tree and not ignored; it may get committed")
 
@@ -102,7 +104,7 @@ def open_sink(repo: Repo | None, out: str | None, pager: bool, color: str) -> It
 
 def _pager_command(repo: Repo | None) -> str | None:
     try:
-        cmd = repo.git.var("GIT_PAGER") if repo else os.environ.get("PAGER", "less")
+        cmd = gitx.var(repo.git, "GIT_PAGER") if repo else os.environ.get("PAGER", "less")
     except Exception:
         cmd = "less"
     return None if cmd in ("", "cat") else cmd

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from ..algebra import Row, Schema, SchemaError, canonicalize, check_order
 from ..csvio import CsvFormatError, read_csv, read_csv_path, to_bytes, write_csv
-from ..gitx import Git
+from .. import gitx
+from ..gitx import GitRepo, ObjectReader
 
 
 def parse_canonical(schema: Schema, data: bytes, source: str) -> Iterator[Row]:
@@ -38,8 +39,10 @@ def canonical_bytes(schema: Schema, data: bytes, source: str) -> bytes:
 class FileStore:
     """One table stored as a single tracked csv file at ``path`` (relative to the root)."""
 
-    def __init__(self, git: Git, root: Path, path: str, schema: Schema):
-        self.git, self.root, self.path, self.schema = git, root, path, schema
+    def __init__(self, git: GitRepo, objects: ObjectReader, root: Path, path: str,
+                 schema: Schema):
+        self.git, self.objects = git, objects
+        self.root, self.path, self.schema = root, path, schema
 
     @property
     def working_path(self) -> Path:
@@ -47,10 +50,10 @@ class FileStore:
 
     def content_id(self, rev: str) -> str | None:
         """Blob id of the table at rev (equal ids <=> equal content)."""
-        return self.git.object_id(f"{rev}:{self.path}")
+        return self.objects.object_id(f"{rev}:{self.path}")
 
     def read_blob(self, blob_id: str, source: str | None = None) -> Iterator[Row]:
-        data = self.git.blob(blob_id)
+        data = self.objects.blob(blob_id)
         if data is None:
             raise SchemaError(f"missing object {blob_id}")
         return parse_canonical(self.schema, data, source or self.path)
@@ -82,5 +85,5 @@ class FileStore:
 
     def stage(self) -> list[str]:
         """Stage the working file (the clean filter canonicalizes it); returns staged paths."""
-        self.git.add(self.path)
+        gitx.add(self.git, self.path)
         return [self.path]

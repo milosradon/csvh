@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from itertools import zip_longest
 from pathlib import Path
 
-from .. import CsvhError
+from .. import CsvhError, gitx
 from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
                        RowChange, Summary, apply_changeset, diff_rows, make_record,
                        make_snapshot_record, read_changeset, read_snapshot, rebuild_delivered)
@@ -69,7 +69,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
     schema = spec.schema
-    head = repo.git.head()
+    head = gitx.head(repo.git)
     blob = repo.content_id(spec.name, head) if head else None
     if blob is None:
         raise DomainError(f"table {spec.name} is not committed yet")
@@ -133,7 +133,7 @@ class DeliveryRef:
 
 def find_delivery(repo: Repo, ident: str, rev: str = "HEAD") -> DeliveryRef:
     """A delivery record by name or unique name prefix."""
-    paths = [p for p in repo.git.tree_paths(rev, DELIVERIES) if p.endswith(".json")]
+    paths = [p for p in gitx.tree_paths(repo.git, rev, DELIVERIES) if p.endswith(".json")]
     hits = [p for p in paths if Path(p).name[:-5] == ident] or \
            [p for p in paths if Path(p).name.startswith(ident)]
     if not hits:
@@ -142,18 +142,18 @@ def find_delivery(repo: Repo, ident: str, rev: str = "HEAD") -> DeliveryRef:
         raise DomainError(f"{ident!r} is ambiguous: " +
                           ", ".join(Path(p).name[:-5] for p in hits[:5]))
     path = hits[0]
-    commit = repo.git.adding_commit(path, rev)
+    commit = gitx.adding_commit(repo.git, path, rev)
     if commit is None:
         raise DomainError(f"cannot find the commit that added {path}")
     return DeliveryRef(Path(path).parent.name, Path(path).name[:-5], path, commit)
 
 
 def load_record(repo: Repo, ref: DeliveryRef) -> tuple[DeliveryRecord, tuple | None]:
-    data = repo.git.blob(f"{ref.commit}:{ref.path}")
+    data = repo.objects.blob(f"{ref.commit}:{ref.path}")
     if data is None:
         raise DomainError(f"missing {ref.path} at {ref.commit[:10]}")
     record = DeliveryRecord.from_json(json.loads(data))
-    keys = repo.git.blob(f"{ref.commit}:{ref.path[:-5]}.keys.csv")
+    keys = repo.objects.blob(f"{ref.commit}:{ref.path[:-5]}.keys.csv")
     return record, (read_csv_bytes(keys, f"{ref.name}.keys.csv") if keys is not None else None)
 
 
@@ -192,7 +192,7 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
             if a != b:
                 return "replaying the delivery doesn't reproduce the committed table"
         if spec.keep_originals:
-            orig = repo.git.blob(f"{ref.commit}:{ORIGINALS}/{ref.table}/{ref.name}.csv")
+            orig = repo.objects.blob(f"{ref.commit}:{ORIGINALS}/{ref.table}/{ref.name}.csv")
             if orig is not None and hashlib.sha256(orig).hexdigest() != record.provenance.sha256:
                 return "the stored original doesn't match the recorded hash"
     except CsvhError as e:

@@ -6,6 +6,7 @@ import dataclasses
 import shlex
 from pathlib import Path
 
+from .. import gitx
 from ..algebra import Schema, canonicalize
 from ..csvio import read_csv_path
 from ..domain import (ATTRIBUTES, GITIGNORE, TABLES, DomainError, Repo, TableSpec,
@@ -20,14 +21,14 @@ def install(repo: Repo, command: list[str]) -> list[str]:
     """Register filter, diff driver and hooks in this clone. Returns messages."""
     cmd = " ".join(shlex.quote(c) for c in command)
     git = repo.git
-    git.config_set("filter.csvh.clean", f"{cmd} filter-clean %f")
-    git.config_set("filter.csvh.smudge", "cat")       # required needs an explicit smudge
-    git.config_set("filter.csvh.required", "true")
-    git.config_set("diff.csvh.command", f"{cmd} diff-driver")
-    git.config_set("merge.csvh.name", "csvh: merge tables by key")
-    git.config_set("merge.csvh.driver", f"{cmd} merge-driver %O %A %B %P")
+    gitx.config_set(git, "filter.csvh.clean", f"{cmd} filter-clean %f")
+    gitx.config_set(git, "filter.csvh.smudge", "cat")       # required needs an explicit smudge
+    gitx.config_set(git, "filter.csvh.required", "true")
+    gitx.config_set(git, "diff.csvh.command", f"{cmd} diff-driver")
+    gitx.config_set(git, "merge.csvh.name", "csvh: merge tables by key")
+    gitx.config_set(git, "merge.csvh.driver", f"{cmd} merge-driver %O %A %B %P")
     msgs = ["registered the csvh filter, diff and merge drivers in the git config"]
-    hooks = git.git_path("hooks")
+    hooks = gitx.git_path(git, "hooks")
     hooks.mkdir(parents=True, exist_ok=True)
     for name in HOOKS:
         p = hooks / name
@@ -79,11 +80,11 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
     with Undo(repo, TABLES, GITIGNORE, ATTRIBUTES, path):
         repo.save_registry(reg)
         repo.add_attribute(path)
-        repo.git.add(TABLES, GITIGNORE, ATTRIBUTES)
+        gitx.add(repo.git, TABLES, GITIGNORE, ATTRIBUTES)
         # a file git has seen before must be re-filtered under its new attributes
-        repo.git.add(path, renormalize=repo.git.is_tracked(path))
-        repo.git.commit_only(message or f"csvh: add table {name}", TABLES, GITIGNORE,
-                             ATTRIBUTES, path)
+        gitx.add(repo.git, path, renormalize=gitx.is_tracked(repo.git, path))
+        gitx.commit_only(repo.git, message or f"csvh: add table {name}", TABLES, GITIGNORE,
+                         ATTRIBUTES, path)
     msgs.append(f"added table {name} ({path}, {n} rows, key: "
                 f"{', '.join(spec.key) or 'none'})")
     return spec, msgs
@@ -96,8 +97,8 @@ def remove_table(repo: Repo, name: str | None, message: str | None = None) -> Ta
     with Undo(repo, TABLES, ATTRIBUTES):
         repo.save_registry(reg)
         repo.remove_attribute(spec.path)
-        repo.git.add(TABLES, ATTRIBUTES)
-        repo.git.commit_only(message or f"csvh: remove table {spec.name}", TABLES, ATTRIBUTES)
+        gitx.add(repo.git, TABLES, ATTRIBUTES)
+        gitx.commit_only(repo.git, message or f"csvh: remove table {spec.name}", TABLES, ATTRIBUTES)
     return spec
 
 
@@ -118,13 +119,13 @@ def move_table(repo: Repo, name: str | None, new_path: Path, message: str | None
     with Undo(repo, TABLES, ATTRIBUTES) as undo:
         (repo.root / new).parent.mkdir(parents=True, exist_ok=True)
         undo.moved = (spec.path, new)
-        repo.git.mv(spec.path, new)
+        gitx.mv(repo.git, spec.path, new)
         repo.save_registry(reg)
         repo.remove_attribute(spec.path)
         repo.add_attribute(new)
-        repo.git.add(TABLES, ATTRIBUTES, new)
-        repo.git.commit_only(message or f"csvh: move table {spec.name} to {new}",
-                             TABLES, ATTRIBUTES, spec.path, new)
+        gitx.add(repo.git, TABLES, ATTRIBUTES, new)
+        gitx.commit_only(repo.git, message or f"csvh: move table {spec.name} to {new}",
+                         TABLES, ATTRIBUTES, spec.path, new)
     return moved
 
 

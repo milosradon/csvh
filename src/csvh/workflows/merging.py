@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import gitx
 from ..algebra import apply_resolutions, read_resolutions
 from ..csvio import read_csv_path
 from ..domain import DomainError, Repo
@@ -26,7 +27,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
         cf = repo.conflict_file(spec.name)
         if not cf.exists():
             hint = (f"; it is unmerged: fix {spec.path} and 'git add' it"
-                    if repo.git.is_unmerged(spec.path) else "")
+                    if gitx.is_unmerged(repo.git, spec.path) else "")
             raise DomainError(f"table {spec.name} has no conflict file{hint}")
         if not repo.has_conflicts(spec):
             cf.unlink()
@@ -38,7 +39,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
             res = read_resolutions(spec.schema, header, rows, side, source=source)
         store = repo.store(spec)
         store.write_working(apply_resolutions(spec.schema, store.read_working(), res))
-        repo.git.add(spec.path)
+        gitx.add(repo.git, spec.path)
         cf.unlink()
         msgs.append(f"{spec.name}: resolved {len(rows)} conflict(s); staged {spec.path}")
     return msgs

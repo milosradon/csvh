@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .. import CsvhError
+from .. import CsvhError, gitx
 from ..algebra import Schema
 from ..store import canonical_bytes
 from .deliveries import DeliveryRef, verify
@@ -37,7 +37,7 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
     """Check every commit in revs (all parents, not only first-parent)."""
     problems: list[Problem] = []
     checked: set[tuple[str, str]] = set()     # (table, blob) already validated
-    for e in repo.git.log(*(revs or ["HEAD"]), first_parent=False):
+    for e in gitx.log(repo.git, *(revs or ["HEAD"]), first_parent=False):
         where = e.commit[:10]
         try:
             reg = repo.registry_at(e.commit)
@@ -53,14 +53,14 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
                 for msg in preg.tables[name].constant_changes(reg.tables[name]):
                     problems.append(Problem(where, name, msg, constant=True))
         for spec in reg.tables.values():
-            blob = repo.git.object_id(f"{e.commit}:{spec.path}")
+            blob = repo.objects.object_id(f"{e.commit}:{spec.path}")
             if blob is None:
                 problems.append(Problem(where, spec.name, f"table file {spec.path} is missing"))
                 continue
             if (spec.name, blob) in checked:
                 continue
             checked.add((spec.name, blob))
-            msg = blob_problem(spec.schema, repo.git.blob(blob) or b"", f"{where}:{spec.path}")
+            msg = blob_problem(spec.schema, repo.objects.blob(blob) or b"", f"{where}:{spec.path}")
             if msg:
                 problems.append(Problem(where, spec.name, msg))
     if not problems:                  # replaying needs valid tables
@@ -71,9 +71,9 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
 def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
     """Replay every delivery added in revs and compare with its commit."""
     problems: list[Problem] = []
-    parents = {e.commit: e.parents for e in repo.git.log(*(revs or ["HEAD"]),
-                                                         first_parent=False)}
-    for commit, paths in repo.git.added_paths(revs, DELIVERIES, first_parent=False).items():
+    parents = {e.commit: e.parents for e in gitx.log(repo.git, *(revs or ["HEAD"]),
+                                                     first_parent=False)}
+    for commit, paths in gitx.added_paths(repo.git, revs, DELIVERIES, first_parent=False).items():
         for path in paths:
             if not path.endswith(".json"):
                 continue
@@ -89,7 +89,7 @@ def check_staged(repo: Repo) -> list[Problem]:
     """Check the staged version of every table (pre-commit)."""
     problems: list[Problem] = []
     reg = repo.registry()
-    head = repo.git.head()
+    head = gitx.head(repo.git)
     if head:
         old = repo.registry_at(head)
         for name in reg.tables.keys() & old.tables.keys():
@@ -99,10 +99,10 @@ def check_staged(repo: Repo) -> list[Problem]:
         if repo.has_conflicts(spec):
             problems.append(Problem("staged", spec.name,
                                     "unresolved merge conflicts; run 'csvh resolve'"))
-        blob = repo.git.staged_blob_id(spec.path)
+        blob = gitx.staged_blob_id(repo.git, spec.path)
         if blob is None:
             continue
-        msg = blob_problem(spec.schema, repo.git.blob(blob) or b"", f"staged {spec.path}")
+        msg = blob_problem(spec.schema, repo.objects.blob(blob) or b"", f"staged {spec.path}")
         if msg:
             problems.append(Problem("staged", spec.name, msg))
     return problems

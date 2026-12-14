@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .. import gitx
 from ..domain import (COMMANDS, DomainError, Prepared, Repo, delivered, find_delivery, prepare,
                       record_files)
 from .common import Undo, require_committed_and_clean
@@ -37,8 +38,8 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
             for path, content in files.items():
                 (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (repo.root / path).write_bytes(content)
-            repo.git.add(spec.path, *files)
-            commit = repo.git.commit_only(msg, spec.path, *files)
+            gitx.add(repo.git, spec.path, *files)
+            commit = gitx.commit_only(repo.git, msg, spec.path, *files)
     finally:
         if tmp is not None and tmp.exists():
             tmp.unlink()

@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..algebra import Schema
-from ..gitx import Git
+from .. import gitx
+from ..gitx import GitRepo, ObjectReader
 from ..store import FileStore
 from .errors import DomainError
 from .registry import Registry, TableSpec
@@ -25,16 +26,33 @@ def attribute_line(path: str) -> str:
 
 
 class Repo:
-    def __init__(self, root: Path, git: Git, standalone: bool = False):
+    """One csvh repository.
+
+    ``git`` says which git repository to run commands for and never changes.
+    ``objects`` holds persistent ``git cat-file`` processes: close the Repo when
+    done, or use it as a context manager.
+    """
+
+    def __init__(self, root: Path, git: GitRepo, standalone: bool = False):
         self.root = Path(root).resolve()
         self.git = git
+        self.objects = ObjectReader(git)
         self.standalone = standalone
         self._reg_cache: dict[str, Registry] = {}
+
+    def close(self) -> None:
+        self.objects.close()
+
+    def __enter__(self) -> "Repo":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     @classmethod
     def standalone_at(cls, root: Path) -> "Repo":
         root = Path(root).resolve()
-        return cls(root, Git(root, git_dir=root / STANDALONE_GIT, work_tree=root), True)
+        return cls(root, GitRepo.at(root, git_dir=root / STANDALONE_GIT, work_tree=root), True)
 
     @classmethod
     def find(cls, cwd: Path | None = None) -> "Repo":
@@ -48,17 +66,17 @@ class Repo:
                 return cls.standalone_at(d)
             if (d / ".git").exists():
                 break
-        top = Git.toplevel(cwd)
+        top = gitx.toplevel(cwd)
         if top is None:
             raise DomainError("not inside a git repository or a csvh repository; "
                               "run 'csvh init' to create a standalone one")
-        return cls(top, Git(top))
+        return cls(top, GitRepo.at(top))
 
     @classmethod
     def init_standalone(cls, root: Path) -> "Repo":
         """Create a standalone repository: git dir in .csvh/git, work tree = root."""
         root = Path(root).resolve()
-        if Git.toplevel(root) is not None:
+        if gitx.toplevel(root) is not None:
             raise DomainError(f"{root} is inside a git repository; "
                               "use 'csvh add' there instead of 'csvh init'")
         if (root / STANDALONE_GIT).exists() or (root / CSVH / "HEAD").exists():
@@ -66,7 +84,7 @@ class Repo:
         root.mkdir(parents=True, exist_ok=True)
         repo = cls.standalone_at(root)
         repo.ensure_csvh_dir()           # .gitignore lists git/ before git sees it
-        repo.git.run("init", "-q", "-b", "main")
+        gitx.run(repo.git, "init", "-q", "-b", "main")
         return repo
 
     # ---- paths ----------------------------------------------------------------
@@ -94,7 +112,7 @@ class Repo:
         progress, table not unmerged) is stale; ``csvh resolve`` removes it.
         """
         return self.conflict_file(spec.name).exists() and (
-            self.git.operation_in_progress() or self.git.is_unmerged(spec.path))
+            gitx.operation_in_progress(self.git) or gitx.is_unmerged(self.git, spec.path))
 
     # ---- registry -------------------------------------------------------------
 
@@ -103,11 +121,11 @@ class Repo:
         return Registry.from_bytes(p.read_bytes() if p.exists() else None, TABLES)
 
     def registry_at(self, rev: str) -> Registry:
-        oid = self.git.object_id(f"{rev}:{TABLES}")
+        oid = self.objects.object_id(f"{rev}:{TABLES}")
         if oid is None:
             return Registry()
         if oid not in self._reg_cache:
-            self._reg_cache[oid] = Registry.from_bytes(self.git.blob(oid), f"{rev}:{TABLES}")
+            self._reg_cache[oid] = Registry.from_bytes(self.objects.blob(oid), f"{rev}:{TABLES}")
         return self._reg_cache[oid]
 
     def save_registry(self, reg: Registry) -> None:
@@ -143,7 +161,7 @@ class Repo:
     def store(self, spec: TableSpec, path: str | None = None) -> FileStore:
         if spec.storage != "file":
             raise DomainError(f"storage {spec.storage!r} is not implemented yet")
-        return FileStore(self.git, self.root, path or spec.path, spec.schema)
+        return FileStore(self.git, self.objects, self.root, path or spec.path, spec.schema)
 
     def spec_at(self, name: str, rev: str) -> TableSpec | None:
         return self.registry_at(rev).tables.get(name)
@@ -151,10 +169,10 @@ class Repo:
     def content_id(self, name: str, rev: str) -> str | None:
         """Blob id of the table at rev, using the path recorded at that rev."""
         spec = self.spec_at(name, rev)
-        return self.git.object_id(f"{rev}:{spec.path}") if spec else None
+        return self.objects.object_id(f"{rev}:{spec.path}") if spec else None
 
     def drivers_installed(self) -> bool:
-        return all(self.git.config_get(k) is not None
+        return all(gitx.config_get(self.git, k) is not None
                    for k in ("filter.csvh.clean", "diff.csvh.command", "merge.csvh.driver"))
 
     def schema(self, name: str) -> Schema:

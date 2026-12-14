@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-from .. import CsvhError, __version__
+from .. import CsvhError, __version__, gitx
 from ..algebra import Summary, summarize
 from ..domain import ConstantViolation, Repo, clean, diff_files, merge_files, write_conflicts
 from ..gitx import GitError
@@ -25,8 +26,12 @@ def install_command() -> list[str]:
     return [sys.executable, "-m", "csvh"]
 
 
+# Repositories opened while a command runs; main() closes them when it returns.
+_open_repos = contextlib.ExitStack()
+
+
 def _repo() -> Repo:
-    return Repo.find()
+    return _open_repos.enter_context(Repo.find())
 
 
 def _sink(args, repo: Repo | None, pager: bool = True):
@@ -45,7 +50,8 @@ def _short_date(iso: str) -> str:
 # ---- setup & tables -----------------------------------------------------------------
 
 def cmd_init(args) -> int:
-    _, msgs = wf.init(Path(args.dir), install_command())
+    repo, msgs = wf.init(Path(args.dir), install_command())
+    _open_repos.enter_context(repo)
     for m in msgs:
         print(m)
     return EXIT_OK
@@ -53,7 +59,7 @@ def cmd_init(args) -> int:
 
 def cmd_git(args) -> int:
     """Run git on the repository csvh uses (needed in standalone mode)."""
-    return _repo().git.passthrough(*args.args)
+    return gitx.passthrough(_repo().git, *args.args)
 
 
 def cmd_install(args) -> int:
@@ -145,7 +151,7 @@ def cmd_delivery_show(args) -> int:
 
 def cmd_status(args) -> int:
     repo = _repo()
-    branch = repo.git.run("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout
+    branch = gitx.run(repo.git, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout
     mode = " (standalone repository in .csvh/git)" if repo.standalone else ""
     print(f"on branch {branch.decode().strip() or '(detached)'}{mode}")
     items = wf.status(repo)
@@ -530,11 +536,13 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
     except BrokenPipeError:
         return EXIT_OK
+    finally:
+        _open_repos.close()
 
 
 def _warn_missing_drivers() -> None:
     try:
-        repo = Repo.find()
+        repo = _repo()
         if repo.registry() and not repo.drivers_installed():
             warn("csvh drivers not installed in this clone; run 'csvh install'")
     except CsvhError:

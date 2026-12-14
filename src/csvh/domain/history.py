@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from dataclasses import dataclass
 
+from .. import gitx
 from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, diff_rows, pair_hunks)
 from ..store import parse_canonical
 from .errors import DomainError
@@ -38,7 +39,7 @@ def deliveries_by_commit(repo: Repo, table: str, revs: list[str], first_parent: 
                          ) -> dict[str, str]:
     """{commit: delivery name} for commits in revs that added a record for the table."""
     out = {}
-    for commit, paths in repo.git.added_paths(revs, record_dir(table), first_parent).items():
+    for commit, paths in gitx.added_paths(repo.git, revs, record_dir(table), first_parent).items():
         names = [Path(p).name[:-5] for p in paths if p.endswith(".json")]
         if names:
             out[commit] = names[0]
@@ -47,7 +48,7 @@ def deliveries_by_commit(repo: Repo, table: str, revs: list[str], first_parent: 
 
 def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
     """Commits in ``revs`` (git log syntax) that changed the table, oldest first."""
-    entries = repo.git.log(*(revs or ["HEAD"]))
+    entries = gitx.log(repo.git, *(revs or ["HEAD"]))
     delivered = deliveries_by_commit(repo, name, revs)
     out: list[TableState] = []
     prev: str | None = None
@@ -55,7 +56,7 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
         prev = repo.content_id(name, entries[0].parents[0])
     for e in entries:
         spec = repo.spec_at(name, e.commit)
-        blob = repo.git.object_id(f"{e.commit}:{spec.path}") if spec else None
+        blob = repo.objects.object_id(f"{e.commit}:{spec.path}") if spec else None
         # a delivery is an event even when it changed nothing (an identical full copy)
         if blob is not None and (blob != prev or e.commit in delivered):
             out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path,
@@ -65,7 +66,7 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
 
 
 def read_blob(repo: Repo, schema: Schema, blob: str, source: str) -> Iterator:
-    data = repo.git.blob(blob)
+    data = repo.objects.blob(blob)
     if data is None:
         raise DomainError(f"missing object {blob}")
     return parse_canonical(schema, data, source)
@@ -82,7 +83,7 @@ def diff_blobs(repo: Repo, schema: Schema, old: str | None, new: str | None,
         return [RowChange(op, schema.key_of(r), None if op == INSERT else r,
                           r if op == INSERT else None) for r in rows]
     hunks = [Hunk(h.old_start, h.removed, h.new_start, h.added)
-             for h in repo.git.diff_hunks(old, new)]
+             for h in gitx.diff_hunks(repo.git, old, new)]
     return pair_hunks(schema, hunks, source)
 
 
