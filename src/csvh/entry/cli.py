@@ -11,14 +11,16 @@ from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
 from ..algebra import Summary, rows_diff_summarize
-from ..domain import ConstantViolation, Repo, clean, diff_files, merge_files, write_conflicts
+from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
+                      describe_editions, diff_files, merge_files, merge_registries,
+                      require_install_level, write_conflicts)
 from ..gitx import GitError
 from .. import workflows as wf
 from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
                      write_changes, write_rows)
 
-EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT = 0, 1, 2, 3, 4
-INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "hook"}
+EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT, EXIT_EDITION = 0, 1, 2, 3, 4, 5
+INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "merge-registry", "hook"}
 NO_REPO_NEEDED = INTERNAL | {"install", "init", "git"}
 
 
@@ -94,7 +96,8 @@ def cmd_tables(args) -> int:
     tables = wf.list_tables(repo)
     with _sink(args, repo, pager=False) as sink:
         if args.format == "json":
-            json.dump({t.name: t.to_json() for t in tables}, sink.stream, indent=2)
+            json.dump({"edition": repo.registry().edition,
+                       "tables": {t.name: t.to_json() for t in tables}}, sink.stream, indent=2)
             sink.line()
         else:
             for t in tables:
@@ -153,7 +156,8 @@ def cmd_status(args) -> int:
     repo = _repo()
     branch = gitx.run(repo.git, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout
     mode = " (standalone repository in .csvh/git)" if repo.standalone else ""
-    print(f"on branch {branch.decode().strip() or '(detached)'}{mode}")
+    print(f"on branch {branch.decode().strip() or '(detached)'}{mode}, "
+          f"edition {repo.registry().edition}")
     items = wf.status(repo)
     if not items:
         print("no tables yet; add one with 'csvh add <file> --key ...'")
@@ -363,6 +367,27 @@ def cmd_merge_driver(args) -> int:
     return EXIT_OK
 
 
+def cmd_merge_registry(args) -> int:
+    """git merge driver for .csvh/tables.json: %O %A %B %P. Non-zero = conflict."""
+    ours = Path(args.ours)
+    try:
+        base, mine, theirs = (Registry.from_bytes(Path(p).read_bytes(), f"{args.path} ({side})")
+                              for p, side in ((args.base, "base"), (args.ours, "ours"),
+                                              (args.theirs, "theirs")))
+        merged, conflicts = merge_registries(base, mine, theirs)
+    except CsvhError as e:
+        print(f"csvh: cannot merge {args.path}: {e}", file=sys.stderr)
+        return EXIT_ERROR                       # %A stays "ours"; git marks a conflict
+    if conflicts:
+        for c in conflicts:
+            print(f"csvh: {args.path}: {c}", file=sys.stderr)
+        print(f"csvh: {args.path}: kept our side; choose with 'git checkout --ours|--theirs "
+              f"{args.path}', then 'git add {args.path}'", file=sys.stderr)
+        return EXIT_ERROR
+    ours.write_bytes(merged.to_bytes())
+    return EXIT_OK
+
+
 def cmd_resolve(args) -> int:
     side = "ours" if args.ours else "theirs" if args.theirs else None
     for m in wf.resolve(_repo(), args.table, side):
@@ -393,7 +418,8 @@ def cmd_hook(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csvh", description="Historized csv tables on top of git.")
-    p.add_argument("--version", action="version", version=f"csvh {__version__}")
+    p.add_argument("--version", action="version",
+                   version=f"csvh {__version__} ({describe_editions()})")
     p.add_argument("--no-pager", action="store_true", help="don't page output")
     p.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -513,6 +539,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = cmd("merge-driver", cmd_merge_driver, "git merge driver", internal=True)
     for a in ("base", "ours", "theirs", "path"):
         s.add_argument(a)
+    s = cmd("merge-registry", cmd_merge_registry, "git merge driver for tables.json",
+            internal=True)
+    for a in ("base", "ours", "theirs", "path"):
+        s.add_argument(a)
     s = cmd("hook", cmd_hook, "git hook", internal=True)
     s.add_argument("name")
     s.add_argument("args", nargs="*")
@@ -523,8 +553,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command not in NO_REPO_NEEDED:
-            _warn_missing_drivers()
+            _check_install()
         return args.func(args)
+    except EditionError as e:
+        print(f"csvh: error: {e}", file=sys.stderr)
+        return EXIT_EDITION
     except ConstantViolation as e:
         print(f"csvh: error: {e}", file=sys.stderr)
         return EXIT_CONSTANT
@@ -540,10 +573,22 @@ def main(argv: list[str] | None = None) -> int:
         _open_repos.close()
 
 
-def _warn_missing_drivers() -> None:
+def _check_install() -> None:
+    """Warn about a clone without (current) drivers; stop if a newer csvh set it up."""
     try:
         repo = _repo()
-        if repo.registry() and not repo.drivers_installed():
-            warn("csvh drivers not installed in this clone; run 'csvh install'")
+        level = repo.install_level()
+        recorded = repo.install_level(recorded=True)
     except CsvhError:
-        pass
+        return
+    require_install_level(recorded)
+    try:
+        has_tables = bool(repo.registry())
+    except CsvhError:
+        return
+    if not has_tables:
+        return
+    if level is None:
+        warn("csvh drivers not installed in this clone; run 'csvh install'")
+    elif level < INSTALL_LEVEL:
+        warn("csvh drivers outdated in this clone; run 'csvh install'")

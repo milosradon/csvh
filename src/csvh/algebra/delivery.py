@@ -5,6 +5,9 @@ delivery's keys and columns (deleted keys carry only the key). The record
 therefore keeps only the command, the columns, the operation(s) and, unless the
 delivery covered every key of the resulting table, the list of keys. A snapshot
 delivery *is* the resulting table, so its record keeps only provenance.
+
+Records carry no version of their own: they are in the edition of the commit
+that holds them (docs/plan.md, section 13).
 """
 
 from __future__ import annotations
@@ -20,7 +23,6 @@ from .join import rows_join
 from .rowdiff import DELETE
 from .schema import Key, Row, Schema
 
-FORMAT = 1
 SNAPSHOT = "snapshot"
 ALL_KEYS = "all"
 LISTED_KEYS = "listed"
@@ -56,7 +58,7 @@ class DeliveryRecord:
         return delivery_name(self.provenance)
 
     def to_json(self) -> dict:
-        d: dict = {"format": FORMAT, "command": self.command,
+        d: dict = {"command": self.command,
                    "provenance": {"sha256": self.provenance.sha256,
                                   "filename": self.provenance.filename,
                                   "delivered_at": self.provenance.delivered_at,
@@ -68,8 +70,6 @@ class DeliveryRecord:
 
     @classmethod
     def from_json(cls, d: dict) -> "DeliveryRecord":
-        if d.get("format") != FORMAT:
-            raise SchemaError(f"unsupported delivery record format: {d.get('format')}")
         p = d["provenance"]
         prov = Provenance(p["sha256"], p["filename"], p["delivered_at"], p.get("label", ""))
         if d["command"] == SNAPSHOT:

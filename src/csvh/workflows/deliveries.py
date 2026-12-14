@@ -20,7 +20,7 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
-    spec = repo.registry().select(name)
+    spec = repo.registry(write=True).select(name)
     require_committed_and_clean(repo, spec)
     if repo.has_conflicts(spec):
         raise DomainError(f"table {spec.name} has unresolved merge conflicts")

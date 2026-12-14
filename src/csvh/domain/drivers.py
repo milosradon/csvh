@@ -12,6 +12,7 @@ from ..algebra import (Conflict, RowChange, rows_canonicalize, rows_diff, rows_m
 from ..csvio import read_csv, to_bytes
 from ..store import canonical_bytes, parse_canonical
 from .checks import blob_problem
+from .errors import EditionError
 from .registry import TableSpec
 from .repo import Repo
 
@@ -23,9 +24,9 @@ def clean(repo: Repo, path: str, data: bytes) -> tuple[bytes, str | None]:
     edited; the pre-commit hook refuses invalid tables.
     """
     try:
-        spec = repo.registry().by_path(path)
+        spec = repo.registry(write=True).by_path(path)
     except CsvhError as e:
-        return data, f"csvh: {e}"
+        return data, f"csvh: {e}\ncsvh: {path} staged unchanged"
     if spec is None:
         return data, None
     try:
@@ -74,7 +75,9 @@ def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> 
     """
     data, n = gitx.git_merge_file(repo.git, str(ours), str(base), str(theirs))
     try:
-        spec = repo.registry().by_path(path)
+        spec = repo.registry(write=True).by_path(path)
+    except EditionError:
+        raise                                   # never merge a table csvh can't write
     except CsvhError as e:
         return MergeResult(data, None, "text", text_conflicts=n, error=str(e))
     if spec is None:

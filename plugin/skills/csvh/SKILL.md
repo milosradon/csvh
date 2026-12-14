@@ -75,7 +75,17 @@ If there is no `.git` but there is `.csvh/git`, the repository is
    from clones without csvh). It should print `ok`.
 
 Errors go to stderr as `csvh: error: …`. Exit codes: 0 ok, 1 error, 2 usage,
-3 git failed, 4 a fixed table property (key, columns, name) is violated.
+3 git failed, 4 a fixed table property (key, columns, name) is violated,
+5 the repository or clone needs a different csvh (see below).
+
+**Editions.** `.csvh/tables.json` records the repository's `edition`, the
+version of csvh's file layout; `csvh --version` shows which editions the
+installed csvh reads and writes. Exit code 5 with `upgrade csvh` means the
+repository (or this clone's setup) is newer than the installed csvh: stop
+and tell the user, who needs a newer csvh. With `run 'csvh upgrade'` the
+repository is too old for this csvh to change: converting it is the user's
+decision. Never edit `edition`, `csvh.install` in the git config, or the
+hooks by hand to get past this error.
 
 ## Two ways to change a table
 

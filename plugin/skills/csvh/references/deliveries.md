@@ -115,7 +115,6 @@ Name: `<UTC time>-<first 6 hex of the file's sha256>-<label>`.
 {
   "columns": ["currency", "name", "price", "sku"],
   "command": "upsert",
-  "format": 1,
   "had_op_column": false,
   "keys": "listed",
   "op": "upsert",

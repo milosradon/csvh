@@ -133,5 +133,5 @@ def test_rebuild_detects_mismatch():
 def test_snapshot_record():
     rec = delivery_snapshot_record(PROV)
     assert DeliveryRecord.from_json(rec.to_json()) == rec
-    assert rec.to_json().keys() == {"format", "command", "provenance"}
+    assert rec.to_json().keys() == {"command", "provenance"}
     assert list(delivery_rebuild(S, rec, TABLE)[1]) == TABLE

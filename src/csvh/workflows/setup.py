@@ -9,8 +9,8 @@ from pathlib import Path
 from .. import gitx
 from ..algebra import Schema, rows_canonicalize
 from ..csvio import read_csv_path
-from ..domain import (ATTRIBUTES, GITIGNORE, TABLES, DomainError, Repo, TableSpec,
-                      check_name, check_path)
+from ..domain import (ATTRIBUTES, GITIGNORE, INSTALL_KEY, INSTALL_LEVEL, TABLES, DomainError,
+                      Repo, TableSpec, check_name, check_path, require_install_level)
 from .common import Undo, require_committed_and_clean
 
 HOOK_MARKER = "# installed by csvh"
@@ -18,7 +18,11 @@ HOOKS = ("pre-commit", "pre-push")
 
 
 def install(repo: Repo, command: list[str]) -> list[str]:
-    """Register filter, diff driver and hooks in this clone. Returns messages."""
+    """Register filter, diff and merge drivers and hooks in this clone. Returns messages.
+
+    Refuses a clone set up by a newer csvh, whose drivers this one may not match.
+    """
+    require_install_level(repo.install_level(recorded=True))
     cmd = " ".join(shlex.quote(c) for c in command)
     git = repo.git
     gitx.git_config_set(git, "filter.csvh.clean", f"{cmd} filter-clean %f")
@@ -27,6 +31,10 @@ def install(repo: Repo, command: list[str]) -> list[str]:
     gitx.git_config_set(git, "diff.csvh.command", f"{cmd} diff-driver")
     gitx.git_config_set(git, "merge.csvh.name", "csvh: merge tables by key")
     gitx.git_config_set(git, "merge.csvh.driver", f"{cmd} merge-driver %O %A %B %P")
+    gitx.git_config_set(git, "merge.csvh-registry.name", "csvh: merge .csvh/tables.json")
+    gitx.git_config_set(git, "merge.csvh-registry.driver",
+                        f"{cmd} merge-registry %O %A %B %P")
+    gitx.git_config_set(git, INSTALL_KEY, str(INSTALL_LEVEL))
     msgs = ["registered the csvh filter, diff and merge drivers in the git config"]
     hooks = gitx.repo_path(git, "hooks")
     hooks.mkdir(parents=True, exist_ok=True)
@@ -36,7 +44,8 @@ def install(repo: Repo, command: list[str]) -> list[str]:
             msgs.append(f"warning: {p} exists and was not written by csvh; "
                         f"add '{cmd} hook {name} \"$@\"' to it yourself")
             continue
-        p.write_text(f"#!/bin/sh\n{HOOK_MARKER}\nexec {cmd} hook {name} \"$@\"\n")
+        p.write_text(f"#!/bin/sh\n{HOOK_MARKER}, level {INSTALL_LEVEL}\n"
+                     f"exec {cmd} hook {name} \"$@\"\n")
         p.chmod(0o755)
         msgs.append(f"installed the {name} hook")
     return msgs
@@ -69,11 +78,12 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
         schema = Schema.of(header, key)
         n = sum(1 for _ in rows_canonicalize(schema, header, rows, what=path))
     spec = TableSpec(name, path, schema.key, schema.columns, keep_originals=keep_originals)
-    reg = repo.registry()
+    reg = repo.registry(write=True)
     reg.add(spec)
 
     msgs = []
-    if not repo.drivers_installed():
+    level = repo.install_level()
+    if level is None or level < INSTALL_LEVEL:
         if install_command is None:
             raise DomainError("csvh drivers not installed in this clone; run 'csvh install'")
         msgs += install(repo, install_command)
@@ -92,7 +102,7 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
 
 def remove_table(repo: Repo, name: str | None, message: str | None = None) -> TableSpec:
     """Stop tracking a table; its csv stays in git as a plain file."""
-    reg = repo.registry()
+    reg = repo.registry(write=True)
     spec = reg.remove(reg.select(name).name)
     with Undo(repo, TABLES, ATTRIBUTES):
         repo.save_registry(reg)
@@ -106,7 +116,7 @@ def remove_table(repo: Repo, name: str | None, message: str | None = None) -> Ta
 def move_table(repo: Repo, name: str | None, new_path: Path, message: str | None = None
                ) -> TableSpec:
     """Move or rename a table's working file, in one commit."""
-    reg = repo.registry()
+    reg = repo.registry(write=True)
     spec = reg.select(name)
     new = repo.rel(new_path)
     check_path(new)

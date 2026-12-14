@@ -140,7 +140,7 @@ $ git status --short
 UU data/prices.csv
 
 $ csvh status
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): modified +1 -0 ~0  [unresolved conflicts; run 'csvh resolve']
 
 $ cat .csvh/conflicts/prices.csv
@@ -267,7 +267,7 @@ therefore needs `csvh install` once. Until then, every csvh command warns:
 $ git clone shop shop-ben && cd shop-ben
 $ csvh status
 warning: csvh drivers not installed in this clone; run 'csvh install'
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): clean
 
 $ csvh install
@@ -276,7 +276,7 @@ installed the pre-commit hook
 installed the pre-push hook
 
 $ csvh status
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): clean
 ```
 

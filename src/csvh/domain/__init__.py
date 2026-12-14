@@ -5,14 +5,17 @@ from .deliveries import (COMMANDS, OP_COLUMN, ROW_COMMANDS, DeliveryRef, Prepare
                          delivered, find_delivery, load_record, prepare, record_files, verify)
 from .compare import Comparison, State, compare, content_states
 from .drivers import MergeResult, clean, diff_files, merge_files, write_conflicts
-from .errors import ConstantViolation, DomainError
+from .editions import EDITION, INSTALL_LEVEL, READS, WRITES, describe as describe_editions, require_install_level
+from .errors import ConstantViolation, DomainError, EditionError
 from .history import (WORKING, TableState, deliveries_by_commit, diff, diff_blobs, read_blob,
                       steps, table_history)
-from .registry import Registry, TableSpec, check_name, check_path
-from .repo import (ATTRIBUTES, CSVH, DELIVERIES, GITIGNORE, ORIGINALS, TABLES, Repo,
+from .registry import Registry, TableSpec, check_name, check_path, merge_registries
+from .repo import (ATTRIBUTES, CSVH, DELIVERIES, GITIGNORE, INSTALL_KEY, ORIGINALS, TABLES, Repo,
                    attribute_line)
 
 __all__ = [
+    "EDITION", "INSTALL_KEY", "INSTALL_LEVEL", "READS", "WRITES", "EditionError",
+    "describe_editions", "merge_registries", "require_install_level",
     "ATTRIBUTES", "COMMANDS", "CSVH", "DELIVERIES", "GITIGNORE", "OP_COLUMN", "ORIGINALS",
     "ROW_COMMANDS", "TABLES", "WORKING", "DeliveryRef", "Prepared",
     "deliveries_by_commit", "delivered", "find_delivery", "load_record", "prepare",

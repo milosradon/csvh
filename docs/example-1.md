@@ -49,11 +49,13 @@ table work with git:
 
 ```
 $ cat .gitattributes
+/.gitattributes merge=union
+/.csvh/tables.json merge=csvh-registry
 /data/prices.csv filter=csvh diff=csvh merge=csvh
 
 $ cat .csvh/tables.json
 {
-  "format": 2,
+  "edition": 1,
   "tables": {
     "prices": {
       "columns": ["currency", "name", "price", "sku"],
@@ -68,8 +70,15 @@ $ cat .csvh/tables.json
 
 (`tables.json` is shown here with its lists folded onto one line.)
 
-The `.gitattributes` line routes the file through csvh's **clean filter**,
-**diff driver** and **merge driver**. The clean filter is why the committed
+`"edition": 1` says which edition of csvh's file layout the repository uses.
+A csvh that doesn't know that edition refuses to work on the repository
+instead of misreading it; `csvh --version` names the editions it handles.
+
+The `.gitattributes` line for `data/prices.csv` routes the file through csvh's
+**clean filter**, **diff driver** and **merge driver**. (The other two
+lines let branches that both add tables merge without conflicts: csvh merges
+`tables.json` table by table, and git keeps the lines of both sides in
+`.gitattributes`.) The clean filter is why the committed
 version looks different from the file on disk:
 
 ```
@@ -108,7 +117,7 @@ price;sku;currency;name
 $ git status --short
 
 $ csvh status
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): clean
 ```
 
@@ -121,7 +130,7 @@ Now change a value: the bolt costs 0.42, not 0.40.
 
 ```
 $ csvh status
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): modified +0 -0 ~1
 
 $ csvh diff
@@ -226,7 +235,6 @@ $ cat .csvh/deliveries/prices/20260309T070000Z-d1aa05-supplier-x.json
 {
   "columns": ["currency", "name", "price", "sku"],
   "command": "upsert",
-  "format": 1,
   "had_op_column": false,
   "keys": "listed",
   "op": "upsert",

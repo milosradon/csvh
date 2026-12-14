@@ -19,10 +19,16 @@ STANDALONE_GIT = ".csvh/git"
 DELIVERIES = ".csvh/deliveries"
 ORIGINALS = ".csvh/originals"
 IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
+INSTALL_KEY = "csvh.install"         # git config: the install level (see editions.py)
 
 
 def attribute_line(path: str) -> str:
     return f"/{path} filter=csvh diff=csvh merge=csvh"
+
+
+REGISTRY_ATTRIBUTE = f"/{TABLES} merge=csvh-registry"
+# one independent line per table: branches that add tables merge without conflicts
+ATTRIBUTES_ATTRIBUTE = f"/{ATTRIBUTES} merge=union"
 
 
 class Repo:
@@ -116,9 +122,13 @@ class Repo:
 
     # ---- registry -------------------------------------------------------------
 
-    def registry(self) -> Registry:
+    def registry(self, write: bool = False) -> Registry:
+        """The work tree's registry; with ``write``, stop unless csvh may change its edition."""
         p = self.root / TABLES
-        return Registry.from_bytes(p.read_bytes() if p.exists() else None, TABLES)
+        reg = Registry.from_bytes(p.read_bytes() if p.exists() else None, TABLES)
+        if write:
+            reg.require_writable()
+        return reg
 
     def registry_at(self, rev: str) -> Registry:
         oid = self.objects.object_id(f"{rev}:{TABLES}")
@@ -147,10 +157,12 @@ class Repo:
         return p.read_text().splitlines() if p.exists() else []
 
     def add_attribute(self, path: str) -> None:
+        """The table's attribute line, and the lines for csvh's own files if missing."""
         lines = self._attr_lines()
-        if attribute_line(path) not in lines:
-            lines.append(attribute_line(path))
-            (self.root / ATTRIBUTES).write_text("".join(f"{line}\n" for line in lines))
+        new = [a for a in (ATTRIBUTES_ATTRIBUTE, REGISTRY_ATTRIBUTE, attribute_line(path))
+               if a not in lines]
+        if new:
+            (self.root / ATTRIBUTES).write_text("".join(f"{line}\n" for line in lines + new))
 
     def remove_attribute(self, path: str) -> None:
         lines = [line for line in self._attr_lines() if line != attribute_line(path)]
@@ -174,6 +186,23 @@ class Repo:
     def drivers_installed(self) -> bool:
         return all(gitx.git_config_get(self.git, k) is not None
                    for k in ("filter.csvh.clean", "diff.csvh.command", "merge.csvh.driver"))
+
+    def install_level(self, recorded: bool = False) -> int | None:
+        """The level ``csvh install`` set up this clone with.
+
+        None if the drivers are missing (or some of them); 0 if they were
+        registered without a level. With ``recorded``, the level in the git
+        config whether or not the drivers are there (None: no level).
+        """
+        v = gitx.git_config_get(self.git, INSTALL_KEY)
+        if not recorded and not self.drivers_installed():
+            return None
+        if v is None:
+            return None if recorded else 0
+        try:
+            return int(v)
+        except ValueError:
+            raise DomainError(f"git config {INSTALL_KEY} is not a number: {v!r}") from None
 
     def schema(self, name: str) -> Schema:
         return self.registry().select(name).schema

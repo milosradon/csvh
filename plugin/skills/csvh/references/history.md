@@ -19,7 +19,7 @@ row, followed by the key, then the cells:
 
 ```
 $ csvh status
-on branch main
+on branch main, edition 1
 prices (data/prices.csv): modified +0 -0 ~1
 ```
 
