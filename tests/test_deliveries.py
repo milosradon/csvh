@@ -109,7 +109,10 @@ def test_inbox_and_stdin(repo, run, monkeypatch):
         buffer = io.BytesIO(b"id\n2\n")
     monkeypatch.setattr(sys, "stdin", FakeStdin)
     assert run("delete", "--file", "-")[0] == 0
-    rec = json.loads(sorted((repo / ".csvh/deliveries/people").glob("*.json"))[-1].read_text())
+    # the record added by the last commit: names sort by hash within the same second
+    added = git("show", "--name-only", "--format=", "HEAD", cwd=repo).stdout.split()
+    [path] = [f for f in added if f.startswith(".csvh/deliveries/") and f.endswith(".json")]
+    rec = json.loads((repo / path).read_text())
     assert rec["provenance"]["filename"] == "stdin"
 
 

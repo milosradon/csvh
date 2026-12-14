@@ -204,11 +204,6 @@ def git_var(repo: GitRepo, name: str) -> str:
     return run_text(repo, "var", name).strip()
 
 
-def git_hash_object(repo: GitRepo, data: bytes, write: bool = False) -> str:
-    args = ["hash-object", "--stdin", "--no-filters"] + (["-w"] if write else [])
-    return run_text(repo, *args, input=data).strip()
-
-
 def git_log(repo: GitRepo, *revs: str, first_parent: bool = True) -> list[LogEntry]:
     """Commits of the revision range, oldest first."""
     args = ["log", "--reverse", "--format=%H%x00%cI%x00%P%x00%s"]
