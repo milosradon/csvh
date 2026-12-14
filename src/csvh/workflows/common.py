@@ -39,7 +39,7 @@ class Undo:
             else:
                 (root / p).write_bytes(data)
         paths = sorted(self.staged)
-        if gitx.head(git):
+        if gitx.rev_head(git):
             gitx.run(git, "reset", "-q", "--", *paths, check=False)
         else:
             gitx.run(git, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *paths,
@@ -48,7 +48,7 @@ class Undo:
 
 
 def require_committed_and_clean(repo: Repo, spec: TableSpec) -> None:
-    head = gitx.head(repo.git)
+    head = gitx.rev_head(repo.git)
     if not head or repo.content_id(spec.name, head) is None:
         raise DomainError(f"table {spec.name} is not committed yet")
     if not (repo.root / spec.path).exists():

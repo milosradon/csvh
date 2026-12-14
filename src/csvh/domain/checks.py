@@ -37,7 +37,7 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
     """Check every commit in revs (all parents, not only first-parent)."""
     problems: list[Problem] = []
     checked: set[tuple[str, str]] = set()     # (table, blob) already validated
-    for e in gitx.log(repo.git, *(revs or ["HEAD"]), first_parent=False):
+    for e in gitx.git_log(repo.git, *(revs or ["HEAD"]), first_parent=False):
         where = e.commit[:10]
         try:
             reg = repo.registry_at(e.commit)
@@ -71,9 +71,10 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
 def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
     """Replay every delivery added in revs and compare with its commit."""
     problems: list[Problem] = []
-    parents = {e.commit: e.parents for e in gitx.log(repo.git, *(revs or ["HEAD"]),
+    parents = {e.commit: e.parents for e in gitx.git_log(repo.git, *(revs or ["HEAD"]),
                                                      first_parent=False)}
-    for commit, paths in gitx.added_paths(repo.git, revs, DELIVERIES, first_parent=False).items():
+    added = gitx.hist_added_paths(repo.git, revs, DELIVERIES, first_parent=False)
+    for commit, paths in added.items():
         for path in paths:
             if not path.endswith(".json"):
                 continue
@@ -89,7 +90,7 @@ def check_staged(repo: Repo) -> list[Problem]:
     """Check the staged version of every table (pre-commit)."""
     problems: list[Problem] = []
     reg = repo.registry()
-    head = gitx.head(repo.git)
+    head = gitx.rev_head(repo.git)
     if head:
         old = repo.registry_at(head)
         for name in reg.tables.keys() & old.tables.keys():
@@ -99,7 +100,7 @@ def check_staged(repo: Repo) -> list[Problem]:
         if repo.has_conflicts(spec):
             problems.append(Problem("staged", spec.name,
                                     "unresolved merge conflicts; run 'csvh resolve'"))
-        blob = gitx.staged_blob_id(repo.git, spec.path)
+        blob = gitx.index_blob_id(repo.git, spec.path)
         if blob is None:
             continue
         msg = blob_problem(spec.schema, repo.objects.blob(blob) or b"", f"staged {spec.path}")

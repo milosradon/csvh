@@ -69,7 +69,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
     schema = spec.schema
-    head = gitx.head(repo.git)
+    head = gitx.rev_head(repo.git)
     blob = repo.content_id(spec.name, head) if head else None
     if blob is None:
         raise DomainError(f"table {spec.name} is not committed yet")
@@ -142,7 +142,7 @@ def find_delivery(repo: Repo, ident: str, rev: str = "HEAD") -> DeliveryRef:
         raise DomainError(f"{ident!r} is ambiguous: " +
                           ", ".join(Path(p).name[:-5] for p in hits[:5]))
     path = hits[0]
-    commit = gitx.adding_commit(repo.git, path, rev)
+    commit = gitx.hist_adding_commit(repo.git, path, rev)
     if commit is None:
         raise DomainError(f"cannot find the commit that added {path}")
     return DeliveryRef(Path(path).parent.name, Path(path).name[:-5], path, commit)

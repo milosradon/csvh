@@ -66,7 +66,7 @@ class Repo:
                 return cls.standalone_at(d)
             if (d / ".git").exists():
                 break
-        top = gitx.toplevel(cwd)
+        top = gitx.repo_toplevel(cwd)
         if top is None:
             raise DomainError("not inside a git repository or a csvh repository; "
                               "run 'csvh init' to create a standalone one")
@@ -76,7 +76,7 @@ class Repo:
     def init_standalone(cls, root: Path) -> "Repo":
         """Create a standalone repository: git dir in .csvh/git, work tree = root."""
         root = Path(root).resolve()
-        if gitx.toplevel(root) is not None:
+        if gitx.repo_toplevel(root) is not None:
             raise DomainError(f"{root} is inside a git repository; "
                               "use 'csvh add' there instead of 'csvh init'")
         if (root / STANDALONE_GIT).exists() or (root / CSVH / "HEAD").exists():
@@ -112,7 +112,7 @@ class Repo:
         progress, table not unmerged) is stale; ``csvh resolve`` removes it.
         """
         return self.conflict_file(spec.name).exists() and (
-            gitx.operation_in_progress(self.git) or gitx.is_unmerged(self.git, spec.path))
+            gitx.repo_busy(self.git) or gitx.index_is_unmerged(self.git, spec.path))
 
     # ---- registry -------------------------------------------------------------
 
@@ -172,7 +172,7 @@ class Repo:
         return self.objects.object_id(f"{rev}:{spec.path}") if spec else None
 
     def drivers_installed(self) -> bool:
-        return all(gitx.config_get(self.git, k) is not None
+        return all(gitx.git_config_get(self.git, k) is not None
                    for k in ("filter.csvh.clean", "diff.csvh.command", "merge.csvh.driver"))
 
     def schema(self, name: str) -> Schema:

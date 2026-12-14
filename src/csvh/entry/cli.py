@@ -59,7 +59,7 @@ def cmd_init(args) -> int:
 
 def cmd_git(args) -> int:
     """Run git on the repository csvh uses (needed in standalone mode)."""
-    return gitx.passthrough(_repo().git, *args.args)
+    return gitx.run_attached(_repo().git, *args.args)
 
 
 def cmd_install(args) -> int:

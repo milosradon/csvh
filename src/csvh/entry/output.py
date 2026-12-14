@@ -32,8 +32,8 @@ def warn_if_unignored(repo: Repo | None, path: Path) -> None:
         rel = path.resolve().relative_to(repo.root).as_posix()
     except ValueError:
         return                                        # outside the work tree
-    if (repo.registry().by_path(rel) or gitx.is_ignored(repo.git, path)
-            or gitx.is_tracked(repo.git, rel)):
+    if (repo.registry().by_path(rel) or gitx.repo_ignores(repo.git, path)
+            or gitx.index_has(repo.git, rel)):
         return
     warn(f"{rel} is inside the work tree and not ignored; it may get committed")
 
@@ -104,7 +104,7 @@ def open_sink(repo: Repo | None, out: str | None, pager: bool, color: str) -> It
 
 def _pager_command(repo: Repo | None) -> str | None:
     try:
-        cmd = gitx.var(repo.git, "GIT_PAGER") if repo else os.environ.get("PAGER", "less")
+        cmd = gitx.git_var(repo.git, "GIT_PAGER") if repo else os.environ.get("PAGER", "less")
     except Exception:
         cmd = "less"
     return None if cmd in ("", "cat") else cmd

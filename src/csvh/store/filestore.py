@@ -85,5 +85,5 @@ class FileStore:
 
     def stage(self) -> list[str]:
         """Stage the working file (the clean filter canonicalizes it); returns staged paths."""
-        gitx.add(self.git, self.path)
+        gitx.git_add(self.git, self.path)
         return [self.path]

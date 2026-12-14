@@ -23,7 +23,7 @@ class TableStatus:
 
 
 def status(repo: Repo) -> list[TableStatus]:
-    head = gitx.head(repo.git)
+    head = gitx.rev_head(repo.git)
     out = []
     for spec in sorted(repo.registry().tables.values(), key=lambda t: t.name):
         conflicts = ("" if not repo.conflict_file(spec.name).exists()
@@ -49,7 +49,7 @@ def show(repo: Repo, name: str | None, rev: str | None = None, at: str | None = 
          ) -> tuple[TableSpec, str, Iterator[Row]]:
     """The table at a revision (default HEAD) or at a date."""
     spec = repo.registry().select(name)
-    commit = gitx.rev_before(repo.git, at) if at else gitx.resolve(repo.git, rev or "HEAD")
+    commit = gitx.rev_before(repo.git, at) if at else gitx.rev_resolve(repo.git, rev or "HEAD")
     blob = repo.content_id(spec.name, commit)
     if blob is None:
         raise DomainError(f"table {spec.name} does not exist at {rev or at}")
@@ -87,9 +87,9 @@ def diff_view(repo: Repo, name: str | None, revs: list[str]) -> tuple[TableSpec,
     a = revs[0] if revs else "HEAD"
     b = revs[1] if len(revs) == 2 else WORKING
     if a is not WORKING:
-        gitx.resolve(repo.git, a)
+        gitx.rev_resolve(repo.git, a)
     if b is not WORKING:
-        gitx.resolve(repo.git, b)
+        gitx.rev_resolve(repo.git, b)
     return spec, list(diff(repo, spec.name, a, b))
 
 

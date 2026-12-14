@@ -38,8 +38,8 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
             for path, content in files.items():
                 (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (repo.root / path).write_bytes(content)
-            gitx.add(repo.git, spec.path, *files)
-            commit = gitx.commit_only(repo.git, msg, spec.path, *files)
+            gitx.git_add(repo.git, spec.path, *files)
+            commit = gitx.git_commit_only(repo.git, msg, spec.path, *files)
     finally:
         if tmp is not None and tmp.exists():
             tmp.unlink()

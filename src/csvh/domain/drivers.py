@@ -71,7 +71,7 @@ def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> 
     A table that can't be read as a table (e.g. its schema differs between the
     sides) is merged as text, leaving git's conflict markers.
     """
-    data, n = gitx.merge_file(repo.git, str(ours), str(base), str(theirs))
+    data, n = gitx.git_merge_file(repo.git, str(ours), str(base), str(theirs))
     try:
         spec = repo.registry().by_path(path)
     except CsvhError as e:

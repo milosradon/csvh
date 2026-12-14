@@ -2,12 +2,12 @@ import json
 
 from conftest import git
 
-from csvh.gitx import parse_unified
+from csvh.gitx import diff_parse_unified
 
 
 def test_parse_unified():
     text = "diff --git a b\n--- a/x\n+++ b/x\n@@ -2 +2,2 @@\n-old\n+new\n+more\n@@ -5,0 +7 @@\n+add\n"
-    h = parse_unified(text)
+    h = diff_parse_unified(text)
     assert [(x.old_start, x.removed, x.new_start, x.added) for x in h] == \
         [(2, ("old",), 2, ("new", "more")), (5, (), 7, ("add",))]
 

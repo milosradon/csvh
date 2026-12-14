@@ -39,7 +39,8 @@ def deliveries_by_commit(repo: Repo, table: str, revs: list[str], first_parent: 
                          ) -> dict[str, str]:
     """{commit: delivery name} for commits in revs that added a record for the table."""
     out = {}
-    for commit, paths in gitx.added_paths(repo.git, revs, record_dir(table), first_parent).items():
+    added = gitx.hist_added_paths(repo.git, revs, record_dir(table), first_parent)
+    for commit, paths in added.items():
         names = [Path(p).name[:-5] for p in paths if p.endswith(".json")]
         if names:
             out[commit] = names[0]
@@ -48,7 +49,7 @@ def deliveries_by_commit(repo: Repo, table: str, revs: list[str], first_parent: 
 
 def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
     """Commits in ``revs`` (git log syntax) that changed the table, oldest first."""
-    entries = gitx.log(repo.git, *(revs or ["HEAD"]))
+    entries = gitx.git_log(repo.git, *(revs or ["HEAD"]))
     delivered = deliveries_by_commit(repo, name, revs)
     out: list[TableState] = []
     prev: str | None = None

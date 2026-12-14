@@ -4,6 +4,10 @@
 every function here that takes one is stateless. The only stateful object is
 ``ObjectReader``, which owns long-running ``git cat-file`` processes and must
 be closed (use it as a context manager).
+
+Naming: thin wrappers of one git command are named after it (``git_add`` for
+``git add``); the other functions are named by what they answer and prefixed
+by group: ``run_``, ``repo_``, ``rev_``, ``index_``, ``hist_``, ``tree_``, ``diff_``.
 """
 
 from __future__ import annotations
@@ -69,14 +73,7 @@ class GitRepo:
         return cls(Path(cwd), MappingProxyType(env))
 
 
-def toplevel(cwd: Path) -> Path | None:
-    """Root of the git work tree containing cwd, or None."""
-    p = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, env=_clean_env(),
-                       capture_output=True)
-    return Path(p.stdout.decode().strip()) if p.returncode == 0 else None
-
-
-# ---- reading objects (stateful) ----------------------------------------------
+# ---- reading objects (stateful) ---------------------------------------------
 
 class _CatFile:
     """One persistent ``git cat-file --batch`` (or --batch-check) process."""
@@ -154,7 +151,7 @@ class ObjectReader:
         self.close()
 
 
-# ---- running (stateless from here on) ----------------------------------------
+# ---- run_: running git (stateless from here on) -----------------------------
 
 
 def run(repo: GitRepo, *args: str, input: bytes | None = None, check: bool = True,
@@ -168,54 +165,56 @@ def run(repo: GitRepo, *args: str, input: bytes | None = None, check: bool = Tru
     return p
 
 
-def passthrough(repo: GitRepo, *args: str) -> int:
+def run_attached(repo: GitRepo, *args: str) -> int:
     """Run git with the terminal attached (for `csvh git ...`); returns its exit code."""
     return subprocess.run(["git", *args], cwd=repo.cwd, env=repo.env).returncode
 
 
-def out(repo: GitRepo, *args: str, **kw) -> str:
+def run_text(repo: GitRepo, *args: str, **kw) -> str:
     return run(repo, *args, **kw).stdout.decode()
 
 
-# ---- revisions & objects -----------------------------------------------------
+# ---- git_: thin wrappers of one git command ---------------------------------
 
 
-def hash_object(repo: GitRepo, data: bytes, write: bool = False) -> str:
+def git_add(repo: GitRepo, *paths: str, renormalize: bool = False) -> None:
+    run(repo, "add", *(["--renormalize"] if renormalize else []), "--", *paths)
+
+
+def git_mv(repo: GitRepo, old: str, new: str) -> None:
+    run(repo, "mv", "--", old, new)
+
+
+def git_commit_only(repo: GitRepo, message: str, *paths: str) -> str:
+    """Commit only the given paths (anything else staged stays staged)."""
+    run(repo, "commit", "--quiet", "--only", "-m", message, "--", *paths)
+    return rev_head(repo) or ""
+
+
+def git_config_get(repo: GitRepo, key: str) -> str | None:
+    p = run(repo, "config", "--get", key, check=False)
+    return p.stdout.decode().strip() if p.returncode == 0 else None
+
+
+def git_config_set(repo: GitRepo, key: str, value: str) -> None:
+    run(repo, "config", "--local", key, value)
+
+
+def git_var(repo: GitRepo, name: str) -> str:
+    return run_text(repo, "var", name).strip()
+
+
+def git_hash_object(repo: GitRepo, data: bytes, write: bool = False) -> str:
     args = ["hash-object", "--stdin", "--no-filters"] + (["-w"] if write else [])
-    return out(repo, *args, input=data).strip()
+    return run_text(repo, *args, input=data).strip()
 
 
-def resolve(repo: GitRepo, rev: str) -> str:
-    """Commit id for a revision; GitError if unknown."""
-    p = run(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}",
-            check=False)
-    if p.returncode != 0:
-        raise GitError(f"unknown revision: {rev}")
-    return p.stdout.decode().strip()
-
-
-def head(repo: GitRepo) -> str | None:
-    p = run(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
-    return p.stdout.decode().strip() or None
-
-
-def rev_before(repo: GitRepo, date: str, rev: str = "HEAD") -> str:
-    """Last first-parent commit of rev at or before date."""
-    sha = out(repo, "rev-list", "-1", "--first-parent", f"--before={date}", rev).strip()
-    if not sha:
-        raise GitError(f"no commit at or before {date}")
-    return sha
-
-
-# ---- history & diffs ---------------------------------------------------------
-
-
-def log(repo: GitRepo, *revs: str, first_parent: bool = True) -> list[LogEntry]:
+def git_log(repo: GitRepo, *revs: str, first_parent: bool = True) -> list[LogEntry]:
     """Commits of the revision range, oldest first."""
     args = ["log", "--reverse", "--format=%H%x00%cI%x00%P%x00%s"]
     if first_parent:
         args.append("--first-parent")
-    text = out(repo, *args, *revs, "--")
+    text = run_text(repo, *args, *revs, "--")
     entries = []
     for line in text.splitlines():
         sha, date, parents, subject = line.split("\x00", 3)
@@ -223,57 +222,7 @@ def log(repo: GitRepo, *revs: str, first_parent: bool = True) -> list[LogEntry]:
     return entries
 
 
-def diff_hunks(repo: GitRepo, old_blob: str, new_blob: str) -> list[GitHunk]:
-    """Line diff of two blobs (``git diff -U0``), without drivers or textconv."""
-    text = run(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-                    "--no-renames", old_blob, new_blob).stdout.decode()
-    return parse_unified(text)
-
-
-# ---- config, attributes, index -----------------------------------------------
-
-
-def config_get(repo: GitRepo, key: str) -> str | None:
-    p = run(repo, "config", "--get", key, check=False)
-    return p.stdout.decode().strip() if p.returncode == 0 else None
-
-
-def config_set(repo: GitRepo, key: str, value: str) -> None:
-    run(repo, "config", "--local", key, value)
-
-
-def var(repo: GitRepo, name: str) -> str:
-    return out(repo, "var", name).strip()
-
-
-def git_path(repo: GitRepo, name: str) -> Path:
-    p = Path(out(repo, "rev-parse", "--git-path", name).strip())
-    return p if p.is_absolute() else repo.cwd / p
-
-
-def is_ignored(repo: GitRepo, path: Path) -> bool:
-    return run(repo, "check-ignore", "-q", "--", str(path), check=False).returncode == 0
-
-
-def is_tracked(repo: GitRepo, path: str) -> bool:
-    return bool(out(repo, "ls-files", "--", path).strip())
-
-
-def add(repo: GitRepo, *paths: str, renormalize: bool = False) -> None:
-    run(repo, "add", *(["--renormalize"] if renormalize else []), "--", *paths)
-
-
-def mv(repo: GitRepo, old: str, new: str) -> None:
-    run(repo, "mv", "--", old, new)
-
-
-def commit_only(repo: GitRepo, message: str, *paths: str) -> str:
-    """Commit only the given paths (anything else staged stays staged)."""
-    run(repo, "commit", "--quiet", "--only", "-m", message, "--", *paths)
-    return head(repo) or ""
-
-
-def merge_file(repo: GitRepo, current: str, base: str, other: str) -> tuple[bytes, int]:
+def git_merge_file(repo: GitRepo, current: str, base: str, other: str) -> tuple[bytes, int]:
     """Line-based 3-way merge (``git merge-file -p``): (result, number of conflicts)."""
     p = run(repo, "merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs",
             current, base, other, check=False)
@@ -283,29 +232,83 @@ def merge_file(repo: GitRepo, current: str, base: str, other: str) -> tuple[byte
     return p.stdout, p.returncode
 
 
-def operation_in_progress(repo: GitRepo) -> bool:
+# ---- repo_: the repository and its state ------------------------------------
+
+
+def repo_toplevel(cwd: Path) -> Path | None:
+    """Root of the git work tree containing cwd, or None."""
+    p = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, env=_clean_env(),
+                       capture_output=True)
+    return Path(p.stdout.decode().strip()) if p.returncode == 0 else None
+
+
+def repo_path(repo: GitRepo, name: str) -> Path:
+    p = Path(run_text(repo, "rev-parse", "--git-path", name).strip())
+    return p if p.is_absolute() else repo.cwd / p
+
+
+def repo_busy(repo: GitRepo) -> bool:
     """A merge, cherry-pick, revert or rebase is in progress."""
-    return any(git_path(repo, n).exists() for n in
+    return any(repo_path(repo, n).exists() for n in
                ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
                 "rebase-apply"))
 
 
-def is_unmerged(repo: GitRepo, path: str) -> bool:
-    return bool(out(repo, "ls-files", "--unmerged", "--", path).strip())
+def repo_ignores(repo: GitRepo, path: Path) -> bool:
+    return run(repo, "check-ignore", "-q", "--", str(path), check=False).returncode == 0
 
 
-def staged_blob_id(repo: GitRepo, path: str) -> str | None:
-    text = out(repo, "ls-files", "--stage", "--", path).strip()
+# ---- rev_: revisions to commit ids ------------------------------------------
+
+
+def rev_resolve(repo: GitRepo, rev: str) -> str:
+    """Commit id for a revision; GitError if unknown."""
+    p = run(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}",
+            check=False)
+    if p.returncode != 0:
+        raise GitError(f"unknown revision: {rev}")
+    return p.stdout.decode().strip()
+
+
+def rev_head(repo: GitRepo) -> str | None:
+    p = run(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+    return p.stdout.decode().strip() or None
+
+
+def rev_before(repo: GitRepo, date: str, rev: str = "HEAD") -> str:
+    """Last first-parent commit of rev at or before date."""
+    sha = run_text(repo, "rev-list", "-1", "--first-parent", f"--before={date}", rev).strip()
+    if not sha:
+        raise GitError(f"no commit at or before {date}")
+    return sha
+
+
+# ---- index_: the staging area -----------------------------------------------
+
+
+def index_has(repo: GitRepo, path: str) -> bool:
+    return bool(run_text(repo, "ls-files", "--", path).strip())
+
+
+def index_is_unmerged(repo: GitRepo, path: str) -> bool:
+    return bool(run_text(repo, "ls-files", "--unmerged", "--", path).strip())
+
+
+def index_blob_id(repo: GitRepo, path: str) -> str | None:
+    text = run_text(repo, "ls-files", "--stage", "--", path).strip()
     return text.split()[1] if text else None
 
 
-def added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = True
+# ---- hist_: which commits added which files ---------------------------------
+
+
+def hist_added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = True
                 ) -> dict[str, list[str]]:
     """Files under ``path`` added by each commit of the range: {commit: [paths]}."""
     args = ["log", "--diff-filter=A", "--name-only", "--format=%x00%H", "--no-renames"]
     if first_parent:
         args.append("--first-parent")
-    text = out(repo, *args, *(revs or ["HEAD"]), "--", path)
+    text = run_text(repo, *args, *(revs or ["HEAD"]), "--", path)
     result: dict[str, list[str]] = {}
     for chunk in text.split("\x00")[1:]:
         lines = [ln for ln in chunk.splitlines() if ln.strip()]
@@ -314,21 +317,34 @@ def added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = 
     return result
 
 
+def hist_adding_commit(repo: GitRepo, path: str, rev: str = "HEAD") -> str | None:
+    """The commit that added ``path`` (as of rev)."""
+    sha = run_text(repo, "log", "--diff-filter=A", "-1", "--format=%H", rev, "--", path).strip()
+    return sha or None
+
+
+# ---- tree_: contents of a commit's tree -------------------------------------
+
+
 def tree_paths(repo: GitRepo, rev: str, path: str) -> list[str]:
     """Files under ``path`` in the tree of rev."""
-    return out(repo, "ls-tree", "-r", "--name-only", rev, "--", path).split("\n")[:-1]
+    return run_text(repo, "ls-tree", "-r", "--name-only", rev, "--", path).split("\n")[:-1]
 
 
-def adding_commit(repo: GitRepo, path: str, rev: str = "HEAD") -> str | None:
-    """The commit that added ``path`` (as of rev)."""
-    sha = out(repo, "log", "--diff-filter=A", "-1", "--format=%H", rev, "--", path).strip()
-    return sha or None
+# ---- diff_: line diffs ------------------------------------------------------
+
+
+def diff_hunks(repo: GitRepo, old_blob: str, new_blob: str) -> list[GitHunk]:
+    """Line diff of two blobs (``git diff -U0``), without drivers or textconv."""
+    text = run(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                    "--no-renames", old_blob, new_blob).stdout.decode()
+    return diff_parse_unified(text)
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def parse_unified(text: str) -> list[GitHunk]:
+def diff_parse_unified(text: str) -> list[GitHunk]:
     """Parse the hunks of a unified diff of a single file."""
     hunks: list[GitHunk] = []
     cur: dict | None = None

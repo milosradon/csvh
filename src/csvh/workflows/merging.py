@@ -27,7 +27,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
         cf = repo.conflict_file(spec.name)
         if not cf.exists():
             hint = (f"; it is unmerged: fix {spec.path} and 'git add' it"
-                    if gitx.is_unmerged(repo.git, spec.path) else "")
+                    if gitx.index_is_unmerged(repo.git, spec.path) else "")
             raise DomainError(f"table {spec.name} has no conflict file{hint}")
         if not repo.has_conflicts(spec):
             cf.unlink()
@@ -39,7 +39,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
             res = read_resolutions(spec.schema, header, rows, side, source=source)
         store = repo.store(spec)
         store.write_working(apply_resolutions(spec.schema, store.read_working(), res))
-        gitx.add(repo.git, spec.path)
+        gitx.git_add(repo.git, spec.path)
         cf.unlink()
         msgs.append(f"{spec.name}: resolved {len(rows)} conflict(s); staged {spec.path}")
     return msgs
