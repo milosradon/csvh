@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .errors import SchemaError
 from .rowdiff import DELETE, INSERT, RowChange
 from .schema import Key, Row, Schema
-from .sorting import DEFAULT_MAX_IN_MEMORY, sort_rows
+from .sorting import DEFAULT_MAX_IN_MEMORY, rows_sort
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ class Version:
     start_index: int     # position of ``start`` in the history
 
 
-def trace(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]]],
+def history_trace(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]]],
           keys: set[Key] | None = None) -> Iterator[tuple[Step, RowChange]]:
     """Every change of the given keys (all keys if None), in history order."""
     schema.require_key("trace")
@@ -43,7 +43,7 @@ def trace(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]]],
                 yield step, c
 
 
-def row_versions(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]]],
+def history_versions(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]]],
                  keys: set[Key] | None = None) -> Iterator[Version]:
     """Versions of each row: closed ones as they close, then the current ones."""
     schema.require_key("row versions")
@@ -64,7 +64,7 @@ def row_versions(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowChange]
 TIMELINE_COLUMNS = ("valid_from", "valid_to", "from_commit", "to_commit", "delivery")
 
 
-def timeline(schema: Schema, versions: Iterable[Version], prefix: str = "_",
+def history_timeline(schema: Schema, versions: Iterable[Version], prefix: str = "_",
              max_in_memory: int = DEFAULT_MAX_IN_MEMORY
              ) -> tuple[tuple[str, ...], Iterator[Row]]:
     """The history as one table (type 2 slowly changing dimension).
@@ -90,5 +90,5 @@ def timeline(schema: Schema, versions: Iterable[Version], prefix: str = "_",
     def key(r: Row):
         return (schema.key_of(r[:n]), r[-1])
 
-    rows = (r[:-1] for r in sort_rows(raw(), key, max_in_memory))
+    rows = (r[:-1] for r in rows_sort(raw(), key, max_in_memory))
     return schema.columns + extra, rows

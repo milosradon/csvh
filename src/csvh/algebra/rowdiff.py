@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from ..csvio import parse_line
 from .errors import SchemaError
-from .join import merge_join
+from .join import rows_join
 from .schema import Key, Row, Schema
 
 INSERT, UPDATE, DELETE, UPSERT = "insert", "update", "delete", "upsert"
@@ -52,19 +52,19 @@ class Summary:
         return f"+{self.inserted} -{self.deleted} ~{self.updated}"
 
 
-def summarize(changes: Iterable[RowChange]) -> Summary:
+def rows_diff_summarize(changes: Iterable[RowChange]) -> Summary:
     s = Summary()
     for c in changes:
         s.add(c)
     return s
 
 
-def diff_rows(schema: Schema, old: Iterable[Row], new: Iterable[Row]) -> Iterator[RowChange]:
+def rows_diff(schema: Schema, old: Iterable[Row], new: Iterable[Row]) -> Iterator[RowChange]:
     """Merge-join diff of two canonical (sorted) states of the same table.
 
     Keyless tables are compared as multisets: only inserts and deletes.
     """
-    for k, (a, b) in merge_join(schema.sort_key, old, new, names=("old state", "new state")):
+    for k, (a, b) in rows_join(schema.sort_key, old, new, names=("old state", "new state")):
         if schema.keyed:
             if len(a) > 1 or len(b) > 1:
                 raise SchemaError(f"duplicate key ({schema.key_desc(k)})")
@@ -100,7 +100,8 @@ class Hunk:
                (bool(self.added) and self.new_start <= 1)
 
 
-def pair_hunks(schema: Schema, hunks: Iterable[Hunk], source: str = "diff") -> list[RowChange]:
+def rows_diff_pair_hunks(schema: Schema, hunks: Iterable[Hunk], source: str = "diff"
+                         ) -> list[RowChange]:
     """Turn line hunks of two canonical blobs into row changes, sorted by key.
 
     Raises SchemaError if the header changed (the column set is fixed).
@@ -142,7 +143,7 @@ def pair_hunks(schema: Schema, hunks: Iterable[Hunk], source: str = "diff") -> l
     return out
 
 
-def effective_changeset(schema: Schema, changes: Iterable[RowChange],
+def rows_diff_to_changeset(schema: Schema, changes: Iterable[RowChange],
                         op_column: str = "_op") -> tuple[tuple[str, ...], Iterator[Row]]:
     """Exact change set (header, rows) for row changes, ready to write as csv.
 

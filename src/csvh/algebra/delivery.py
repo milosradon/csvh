@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from .changeset import ApplyStats, ChangeSet
 from .errors import SchemaError
-from .join import merge_join
+from .join import rows_join
 from .rowdiff import DELETE
 from .schema import Key, Row, Schema
 
@@ -53,7 +53,7 @@ class DeliveryRecord:
 
     @property
     def name(self) -> str:
-        return record_name(self.provenance)
+        return delivery_name(self.provenance)
 
     def to_json(self) -> dict:
         d: dict = {"format": FORMAT, "command": self.command,
@@ -78,7 +78,7 @@ class DeliveryRecord:
                    bool(d.get("had_op_column")))
 
 
-def record_name(p: Provenance) -> str:
+def delivery_name(p: Provenance) -> str:
     """``<UTC timestamp>-<6 hex of sha256>-<label>``, e.g. 20261212T153000Z-3fa9c1-supplier."""
     ts = p.delivered_at.replace("-", "").replace(":", "")
     label = re.sub(r"[^A-Za-z0-9._-]+", "-", p.label or p.filename.rsplit("/", 1)[-1])
@@ -89,7 +89,7 @@ def record_name(p: Provenance) -> str:
 
 
 class KeyCollector:
-    """``on_key`` sink for apply_changeset; keeps the delivered keys in key order."""
+    """``on_key`` sink for changeset_apply; keeps the delivered keys in key order."""
 
     def __init__(self) -> None:
         self.items: list[tuple[Key, str]] = []
@@ -98,7 +98,7 @@ class KeyCollector:
         self.items.append((key, op))
 
 
-def make_record(command: str, cs: ChangeSet, stats: ApplyStats, provenance: Provenance,
+def delivery_record(command: str, cs: ChangeSet, stats: ApplyStats, provenance: Provenance,
                 keys: KeyCollector, op_column: str = "_op"
                 ) -> tuple[DeliveryRecord, tuple[tuple[str, ...], list[Row]] | None]:
     """Record for a finished change-set delivery, plus the keys file (header, rows) if needed."""
@@ -114,11 +114,11 @@ def make_record(command: str, cs: ChangeSet, stats: ApplyStats, provenance: Prov
     return rec, (header, rows)
 
 
-def make_snapshot_record(provenance: Provenance) -> DeliveryRecord:
+def delivery_snapshot_record(provenance: Provenance) -> DeliveryRecord:
     return DeliveryRecord(SNAPSHOT, provenance)
 
 
-def rebuild_delivered(schema: Schema, record: DeliveryRecord, result: Iterable[Row],
+def delivery_rebuild(schema: Schema, record: DeliveryRecord, result: Iterable[Row],
                       keys_file: tuple[tuple[str, ...], Iterable[Row]] | None = None,
                       op_column: str = "_op") -> tuple[tuple[str, ...], Iterator[Row]]:
     """Rebuild the delivered change set (or snapshot) from the commit's table state.
@@ -155,7 +155,7 @@ def rebuild_delivered(schema: Schema, record: DeliveryRecord, result: Iterable[R
     nk = len(schema.key)
 
     def rows() -> Iterator[Row]:
-        for k, (krows, trows) in merge_join(
+        for k, (krows, trows) in rows_join(
                 lambda x: x[0], ((r[:nk], r) for r in k_rows),
                 ((schema.key_of(r), r) for r in result), names=("keys file", "table")):
             if not krows:

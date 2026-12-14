@@ -3,15 +3,15 @@ import random
 import pytest
 
 from csvh.algebra import (DELETE, INSERT, UPDATE, Hunk, RowChange, Schema, SchemaError,
-                          canonicalize, check_order, diff_rows, effective_changeset,
-                          merge_join, pair_hunks, sort_rows, summarize)
+                          rows_canonicalize, rows_check_order, rows_diff, rows_diff_pair_hunks,
+                          rows_diff_summarize, rows_diff_to_changeset, rows_join, rows_sort)
 from csvh.csvio import format_line
 
 S = Schema.of(["id", "name", "age"], ["id"])          # columns: age, id, name
 
 
 def canon(header, rows, schema=S, **kw):
-    return list(canonicalize(schema, tuple(header), rows, **kw))
+    return list(rows_canonicalize(schema, tuple(header), rows, **kw))
 
 
 # ---- schema & canonical form ------------------------------------------------
@@ -55,25 +55,25 @@ def test_external_sort_matches_in_memory():
     rnd = random.Random(1)
     rows = [(str(rnd.randint(0, 999)), str(i)) for i in range(2000)]
     key = lambda r: (r[0],)  # noqa: E731
-    assert list(sort_rows(rows, key, max_in_memory=37)) == sorted(rows, key=key)
-    assert list(sort_rows(rows, key, max_in_memory=10_000)) == sorted(rows, key=key)
-    assert list(sort_rows([], key, max_in_memory=3)) == []
+    assert list(rows_sort(rows, key, max_in_memory=37)) == sorted(rows, key=key)
+    assert list(rows_sort(rows, key, max_in_memory=10_000)) == sorted(rows, key=key)
+    assert list(rows_sort([], key, max_in_memory=3)) == []
 
 
 def test_external_sort_keeps_awkward_cells():
     rows = [("", 'q"x'), ("a,b", ""), ("", "")]
-    assert sorted(sort_rows(rows, lambda r: r, max_in_memory=1)) == sorted(rows)
+    assert sorted(rows_sort(rows, lambda r: r, max_in_memory=1)) == sorted(rows)
 
 
 def test_check_order():
     with pytest.raises(SchemaError, match="not in canonical order"):
-        list(check_order(S, [("", "2", ""), ("", "1", "")]))
+        list(rows_check_order(S, [("", "2", ""), ("", "1", "")]))
 
 
 def test_merge_join_detects_unsorted_input():
     with pytest.raises(SchemaError, match="not sorted"):
-        list(merge_join(lambda x: x, [1, 3, 2], [2]))
-    assert [(k, g) for k, g in merge_join(lambda x: x, [1, 2], [2, 3])] == \
+        list(rows_join(lambda x: x, [1, 3, 2], [2]))
+    assert [(k, g) for k, g in rows_join(lambda x: x, [1, 2], [2, 3])] == \
         [(1, [[1], []]), (2, [[2], [2]]), (3, [[], [3]])]
 
 
@@ -84,19 +84,19 @@ NEW = [("10", "1", "a"), ("21", "2", "b"), ("40", "4", "d")]
 
 
 def test_diff_rows():
-    changes = list(diff_rows(S, OLD, NEW))
+    changes = list(rows_diff(S, OLD, NEW))
     assert changes == [
         RowChange(UPDATE, ("2",), ("20", "2", "b"), ("21", "2", "b")),
         RowChange(DELETE, ("3",), ("30", "3", "c"), None),
         RowChange(INSERT, ("4",), None, ("40", "4", "d")),
     ]
     assert changes[0].cells(S) == [("age", "20", "21")]
-    assert str(summarize(changes)) == "+1 -1 ~1"
+    assert str(rows_diff_summarize(changes)) == "+1 -1 ~1"
 
 
 def test_diff_rows_keyless_multiset():
     s = Schema.of(["x"])
-    changes = list(diff_rows(s, [("1",), ("1",), ("2",)], [("1",), ("2",), ("3",)]))
+    changes = list(rows_diff(s, [("1",), ("1",), ("2",)], [("1",), ("2",), ("3",)]))
     assert [(c.op, c.old or c.new) for c in changes] == [(DELETE, ("1",)), (INSERT, ("3",))]
 
 
@@ -113,16 +113,16 @@ def _hunks(old, new):
 
 
 def test_pair_hunks_matches_merge_join_diff():
-    assert pair_hunks(S, _hunks(OLD, NEW)) == list(diff_rows(S, OLD, NEW))
+    assert rows_diff_pair_hunks(S, _hunks(OLD, NEW)) == list(rows_diff(S, OLD, NEW))
 
 
 def test_pair_hunks_rejects_header_change():
     with pytest.raises(SchemaError, match="column set changed"):
-        pair_hunks(S, [Hunk(1, ("age,id,name",), 1, ("age,id,nom",))])
+        rows_diff_pair_hunks(S, [Hunk(1, ("age,id,name",), 1, ("age,id,nom",))])
 
 
 def test_effective_changeset():
-    header, rows = effective_changeset(S, diff_rows(S, OLD, NEW))
+    header, rows = rows_diff_to_changeset(S, rows_diff(S, OLD, NEW))
     assert header == ("age", "id", "name", "_op")
     assert list(rows) == [("21", "2", "b", "update"), ("", "3", "", "delete"),
                           ("40", "4", "d", "insert")]

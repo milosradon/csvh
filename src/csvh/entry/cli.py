@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
-from ..algebra import Summary, summarize
+from ..algebra import Summary, rows_diff_summarize
 from ..domain import ConstantViolation, Repo, clean, diff_files, merge_files, write_conflicts
 from ..gitx import GitError
 from .. import workflows as wf
@@ -210,7 +210,7 @@ def cmd_diff(args) -> int:
     spec, changes = wf.diff_view(repo, args.table, args.revs)
     with _sink(args, repo) as sink:
         if args.summary:
-            s = summarize(changes)
+            s = rows_diff_summarize(changes)
             if args.format == "json":
                 json.dump(_summary_json(s), sink.stream)
                 sink.line()
@@ -331,7 +331,7 @@ def cmd_diff_driver(args) -> int:
         subprocess.run(["git", "diff", "--no-index", "--no-ext-diff", "--", old_file, new_file])
         return EXIT_OK
     spec, changes = result
-    print(f"csvh diff {path}  ({spec.name}: {summarize(changes)})")
+    print(f"csvh diff {path}  ({spec.name}: {rows_diff_summarize(changes)})")
     write_changes(Sink(sys.stdout, False, False), spec.schema, changes, "text")
     return EXIT_OK
 

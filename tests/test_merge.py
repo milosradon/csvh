@@ -1,7 +1,7 @@
 import pytest
 
-from csvh.algebra import (ChangeSetError, Schema, apply_resolutions, merge3, read_resolutions,
-                          conflict_table)
+from csvh.algebra import (ChangeSetError, Schema, rows_merge, rows_merge_apply_resolutions,
+                          rows_merge_conflict_table, rows_merge_read_resolutions)
 from conftest import git
 
 S = Schema(("age", "id", "name"), ("id",))
@@ -13,26 +13,27 @@ def test_resolutions_unit():
             ("2", "cell", "name", "b", "x", "y", "=z"),
             ("3", "delete-modify", "", "", "delete", "keep", "ours"),
             ("4", "add-add", "name", "", "p", "q", "=")]
-    res = read_resolutions(S, HDR, rows)
+    res = rows_merge_read_resolutions(S, HDR, rows)
     table = [("10", "1", "a"), ("20", "2", "x"), ("30", "3", "c"), ("40", "4", "p")]
-    assert list(apply_resolutions(S, table, res)) == [("12", "1", "a"), ("20", "2", "z"),
-                                                      ("40", "4", "")]
+    assert list(rows_merge_apply_resolutions(S, table, res)) == \
+        [("12", "1", "a"), ("20", "2", "z"), ("40", "4", "")]
     with pytest.raises(ChangeSetError, match="1 conflict"):
-        read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "")])
-    assert read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "")],
+        rows_merge_read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "")])
+    assert rows_merge_read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "")],
                             side="ours").edits == {("1",): {0: "11"}}
     with pytest.raises(ChangeSetError, match="must be ours, theirs, base, or =<value>"):
-        read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "13")])
+        rows_merge_read_resolutions(S, HDR, [("1", "cell", "age", "10", "11", "12", "13")])
     with pytest.raises(ChangeSetError, match="keep, delete"):
-        read_resolutions(S, HDR, [("3", "delete-modify", "", "", "delete", "keep", "=1")])
+        rows_merge_read_resolutions(S, HDR,
+                                    [("3", "delete-modify", "", "", "delete", "keep", "=1")])
     with pytest.raises(ChangeSetError, match="no row with key"):
-        list(apply_resolutions(S, [], read_resolutions(S, HDR, rows[:1])))
+        list(rows_merge_apply_resolutions(S, [], rows_merge_read_resolutions(S, HDR, rows[:1])))
 
 
 def test_conflict_table_roundtrip():
     conflicts = []
-    list(merge3(S, [("10", "1", "a")], [("11", "1", "a")], [("12", "1", "a")], conflicts))
-    header, rows = conflict_table(S, conflicts)
+    list(rows_merge(S, [("10", "1", "a")], [("11", "1", "a")], [("12", "1", "a")], conflicts))
+    header, rows = rows_merge_conflict_table(S, conflicts)
     assert header == HDR
     assert list(rows) == [("1", "cell", "age", "10", "11", "12", "")]
 

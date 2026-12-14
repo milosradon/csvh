@@ -7,7 +7,7 @@ import shlex
 from pathlib import Path
 
 from .. import gitx
-from ..algebra import Schema, canonicalize
+from ..algebra import Schema, rows_canonicalize
 from ..csvio import read_csv_path
 from ..domain import (ATTRIBUTES, GITIGNORE, TABLES, DomainError, Repo, TableSpec,
                       check_name, check_path)
@@ -67,7 +67,7 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
         if missing:
             raise DomainError(f"key column(s) not in {path}: {', '.join(missing)}")
         schema = Schema.of(header, key)
-        n = sum(1 for _ in canonicalize(schema, header, rows, what=path))
+        n = sum(1 for _ in rows_canonicalize(schema, header, rows, what=path))
     spec = TableSpec(name, path, schema.key, schema.columns, keep_originals=keep_originals)
     reg = repo.registry()
     reg.add(spec)

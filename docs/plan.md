@@ -166,7 +166,7 @@ Update the "Developer details" section: `.csvh/` is tracked metadata (tables, de
 src/csvh/
   csvio/      L0  canonical dialect, row validation (field count, no newlines)
   algebra/    L1  schema, sorted streams, external sort, hunks→rows, apply,
-                  merge3, change set + delivery record model, row versions (pure)
+                  rows_merge, change set + delivery record model, row versions (pure)
   gitx/       L2g typed git adapter, persistent cat-file --batch  (no table knowledge)
   store/      L2  table storage: file | sharded
   domain/     L3  registry + constants, delivery records, history views, diff/merge services
@@ -191,7 +191,7 @@ src/csvh/
 - **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → applying change sets in `algebra`, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
 
 ### 9. Merge conflicts: a separate conflict file
-- **The merge driver** (`csvh merge-driver %O %A %B %P`, attribute `merge=csvh`) tries `git merge-file` on the canonical blobs first. If that conflicts (or its result isn't canonical with unique keys), it runs the key-aware `merge3` in L1. A side that can't be read as the table (e.g. committed without the filter) is merged as text with git's conflict markers, and the driver says why. Files that aren't tables are merged as text.
+- **The merge driver** (`csvh merge-driver %O %A %B %P`, attribute `merge=csvh`) tries `git merge-file` on the canonical blobs first. If that conflicts (or its result isn't canonical with unique keys), it runs the key-aware `rows_merge` in L1. A side that can't be read as the table (e.g. committed without the filter) is merged as text with git's conflict markers, and the driver says why. Files that aren't tables are merged as text.
 - **When conflicts remain**, the driver writes:
   - the **table** (`%A`) as valid canonical csv. Conflicting cells hold *ours*, and rows with a delete/modify conflict are kept. (When this equals our version, git leaves the working file as it was.)
   - **`.csvh/conflicts/<table>.csv`**, which lists one conflict per line:
@@ -276,7 +276,7 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 - **Warning:** when `--file` or `-o` points to a file inside the work tree that is neither ignored nor a registered table, csvh prints `warning: <path> is inside the work tree and not ignored; it may get committed` (checked with `git check-ignore`), and then continues.
 
 ## Phases
-1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), merge3, and the layer test. Pure library, fully unit-tested.
+1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), the 3-way merge, and the layer test. Pure library, fully unit-tested.
 2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
 4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), `.csvh/inbox/` and the not-ignored warning, delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.

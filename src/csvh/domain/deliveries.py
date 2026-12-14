@@ -12,8 +12,8 @@ from pathlib import Path
 
 from .. import CsvhError, gitx
 from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
-                       RowChange, Summary, apply_changeset, diff_rows, make_record,
-                       make_snapshot_record, read_changeset, read_snapshot, rebuild_delivered)
+                       RowChange, Summary, changeset_apply, changeset_read, delivery_rebuild,
+                       delivery_record, delivery_snapshot_record, rows_diff, snapshot_read)
 from ..csvio import format_line, read_csv, read_csv_bytes, to_bytes
 from .errors import DomainError
 from .history import read_blob, record_dir
@@ -86,21 +86,21 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
             changes.append(c)
 
     if command == SNAPSHOT:
-        new = _tee_to_file(read_snapshot(schema, header, rows, op_column=OP_COLUMN,
+        new = _tee_to_file(snapshot_read(schema, header, rows, op_column=OP_COLUMN,
                                          source=filename), schema.columns, write_to)
-        for c in diff_rows(schema, old, new):
+        for c in rows_diff(schema, old, new):
             on_change(c)
-        return Prepared(spec, make_snapshot_record(prov), None, summary, changes,
+        return Prepared(spec, delivery_snapshot_record(prov), None, summary, changes,
                         write_to, data)
 
-    cs = read_changeset(schema, header, rows, op_column=OP_COLUMN, source=filename,
+    cs = changeset_read(schema, header, rows, op_column=OP_COLUMN, source=filename,
                         forced_op=None if command == "apply" else command)
     stats, keys = ApplyStats(), KeyCollector()
-    new = _tee_to_file(apply_changeset(old, cs, stats=stats, on_change=on_change, on_key=keys),
+    new = _tee_to_file(changeset_apply(old, cs, stats=stats, on_change=on_change, on_key=keys),
                        schema.columns, write_to)
     for _ in new:
         pass
-    record, keys_file = make_record(command, cs, stats, prov, keys, OP_COLUMN)
+    record, keys_file = delivery_record(command, cs, stats, prov, keys, OP_COLUMN)
     return Prepared(spec, record, keys_file, summary, changes, write_to, data)
 
 
@@ -165,7 +165,7 @@ def delivered(repo: Repo, ref: DeliveryRef) -> tuple[TableSpec, tuple[str, ...],
     record, keys = load_record(repo, ref)
     blob = repo.content_id(ref.table, ref.commit)
     rows = read_blob(repo, spec.schema, blob, f"{ref.commit[:10]}:{spec.path}")
-    header, out = rebuild_delivered(spec.schema, record, rows, keys, OP_COLUMN)
+    header, out = delivery_rebuild(spec.schema, record, rows, keys, OP_COLUMN)
     return spec, header, out
 
 
@@ -183,9 +183,9 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
         if record.is_snapshot:
             replayed: Iterable[Row] = rows
         else:
-            cs = read_changeset(spec.schema, header, rows, op_column=OP_COLUMN,
+            cs = changeset_read(spec.schema, header, rows, op_column=OP_COLUMN,
                                 forced_op=None if record.command == "apply" else record.command)
-            replayed = apply_changeset(old, cs)
+            replayed = changeset_apply(old, cs)
         new = read_blob(repo, spec.schema, repo.content_id(ref.table, ref.commit),
                         f"{ref.commit[:10]}:{spec.path}")
         for a, b in zip_longest(replayed, new):

@@ -7,7 +7,8 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from .. import gitx
-from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, diff_rows, pair_hunks)
+from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, rows_diff,
+                       rows_diff_pair_hunks)
 from ..store import parse_canonical
 from .errors import DomainError
 from .repo import DELIVERIES, Repo
@@ -85,7 +86,7 @@ def diff_blobs(repo: Repo, schema: Schema, old: str | None, new: str | None,
                           r if op == INSERT else None) for r in rows]
     hunks = [Hunk(h.old_start, h.removed, h.new_start, h.added)
              for h in gitx.diff_hunks(repo.git, old, new)]
-    return pair_hunks(schema, hunks, source)
+    return rows_diff_pair_hunks(schema, hunks, source)
 
 
 def diff(repo: Repo, name: str, a: str | None, b: str | None) -> list[RowChange] | Iterator[RowChange]:
@@ -104,7 +105,7 @@ def diff(repo: Repo, name: str, a: str | None, b: str | None) -> list[RowChange]
             return iter(())
         return read_blob(repo, schema, blob, f"{rev}:{spec.path}")
 
-    return diff_rows(schema, state(a), state(b))
+    return rows_diff(schema, state(a), state(b))
 
 
 def steps(repo: Repo, schema: Schema, states: list[TableState]):

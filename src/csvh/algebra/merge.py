@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from .errors import ChangeSetError, SchemaError
-from .join import merge_join
+from .join import rows_join
 from .schema import Key, Row, Schema
 
 CELL, DELETE_MODIFY, ADD_ADD = "cell", "delete-modify", "add-add"
@@ -25,7 +25,7 @@ class Conflict:
     theirs: str
 
 
-def merge3(schema: Schema, base: Iterable[Row], ours: Iterable[Row], theirs: Iterable[Row],
+def rows_merge(schema: Schema, base: Iterable[Row], ours: Iterable[Row], theirs: Iterable[Row],
            conflicts: list[Conflict]) -> Iterator[Row]:
     """Merge two canonical states with their common base; yields merged canonical rows.
 
@@ -35,7 +35,7 @@ def merge3(schema: Schema, base: Iterable[Row], ours: Iterable[Row], theirs: Ite
     """
     schema.require_key("a key-aware merge")
     cols = schema.columns
-    for k, (b, o, t) in merge_join(schema.key_of, base, ours, theirs,
+    for k, (b, o, t) in rows_join(schema.key_of, base, ours, theirs,
                                    names=("base", "ours", "theirs")):
         if len(b) > 1 or len(o) > 1 or len(t) > 1:
             raise SchemaError(f"duplicate key ({schema.key_desc(k)})")
@@ -78,7 +78,7 @@ def _cells(k: Key, rb: Row | None, ro: Row, rt: Row, cols: tuple[str, ...],
     return tuple(out)
 
 
-def conflict_table(schema: Schema, conflicts: Iterable[Conflict], prefix: str = "_"
+def rows_merge_conflict_table(schema: Schema, conflicts: Iterable[Conflict], prefix: str = "_"
                    ) -> tuple[tuple[str, ...], Iterator[Row]]:
     """The conflict file: key columns plus _kind, _column, _base, _ours, _theirs, _resolved."""
     header = schema.key + tuple(prefix + c for c in CONFLICT_COLUMNS)
@@ -94,7 +94,7 @@ class Resolutions:
     deletes: set[Key]
 
 
-def read_resolutions(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
+def rows_merge_read_resolutions(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
                      side: str | None = None, prefix: str = "_",
                      source: str = "conflict file") -> Resolutions:
     """Decisions from a filled-in conflict file.
@@ -154,7 +154,8 @@ def read_resolutions(schema: Schema, header: tuple[str, ...], rows: Iterable[Row
     return Resolutions(edits, deletes)
 
 
-def apply_resolutions(schema: Schema, rows: Iterable[Row], res: Resolutions) -> Iterator[Row]:
+def rows_merge_apply_resolutions(schema: Schema, rows: Iterable[Row], res: Resolutions
+                                 ) -> Iterator[Row]:
     """The table with the decisions applied (fails at the end if a key is missing)."""
     seen: set[Key] = set()
     for row in rows:

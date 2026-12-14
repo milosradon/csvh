@@ -15,7 +15,7 @@ from .schema import Row, Schema
 DEFAULT_MAX_IN_MEMORY = 500_000  # rows held in memory per sorted run
 
 
-def sort_rows(rows: Iterable[Row], key: Callable[[Row], object],
+def rows_sort(rows: Iterable[Row], key: Callable[[Row], object],
               max_in_memory: int = DEFAULT_MAX_IN_MEMORY) -> Iterator[Row]:
     """Sort rows of strings; spills sorted runs to temp files above max_in_memory.
 
@@ -60,7 +60,7 @@ def sort_rows(rows: Iterable[Row], key: Callable[[Row], object],
                 f.close()
 
 
-def check_order(schema: Schema, rows: Iterable[Row], what: str = "table") -> Iterator[Row]:
+def rows_check_order(schema: Schema, rows: Iterable[Row], what: str = "table") -> Iterator[Row]:
     """Pass rows through, raising SchemaError if they aren't in canonical order.
 
     For keyed tables keys must be strictly increasing (which also means unique).
@@ -81,7 +81,7 @@ def _desc(schema: Schema, k) -> str:
     return schema.key_desc(k) if schema.keyed else ", ".join(k)
 
 
-def canonicalize(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
+def rows_canonicalize(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
                  max_in_memory: int = DEFAULT_MAX_IN_MEMORY,
                  what: str = "table") -> Iterator[Row]:
     """Reorder columns into schema order, sort rows canonically, check key uniqueness.
@@ -91,4 +91,4 @@ def canonicalize(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
     proj = schema.project_from(header)
     identity = proj == tuple(range(len(proj)))
     projected = rows if identity else (tuple(r[i] for i in proj) for r in rows)
-    return check_order(schema, sort_rows(projected, schema.sort_key, max_in_memory), what)
+    return rows_check_order(schema, rows_sort(projected, schema.sort_key, max_in_memory), what)

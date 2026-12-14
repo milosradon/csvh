@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import Key, Row, RowChange, Summary, row_versions, summarize, timeline, trace
+from ..algebra import (Key, Row, RowChange, Summary, history_timeline, history_trace,
+                       history_versions, rows_diff_summarize)
 from ..csvio import read_csv_path
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
                       diff, diff_blobs, read_blob, steps, table_history)
@@ -37,7 +38,7 @@ def status(repo: Repo) -> list[TableStatus]:
             out.append(TableStatus(spec, "new", conflicts=conflicts))
             continue
         try:
-            s = summarize(diff(repo, spec.name, "HEAD", WORKING))
+            s = rows_diff_summarize(diff(repo, spec.name, "HEAD", WORKING))
         except CsvhError as e:
             out.append(TableStatus(spec, "invalid", detail=str(e), conflicts=conflicts))
             continue
@@ -75,7 +76,7 @@ def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = Fals
         except CsvhError as e:
             items.append(LogItem(s, None, None, f"invalid content ({e}); see 'csvh check'"))
             continue
-        items.append(LogItem(s, summarize(ch), ch if with_changes else None))
+        items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None))
     return spec, list(reversed(items))
 
 
@@ -106,14 +107,14 @@ def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str]):
     spec = repo.registry().select(name)
     keys = read_keys(spec, keys_file)
     states = table_history(repo, spec.name, revs)
-    return spec, list(trace(spec.schema, steps(repo, spec.schema, states), keys))
+    return spec, list(history_trace(spec.schema, steps(repo, spec.schema, states), keys))
 
 
 def timeline_view(repo: Repo, name: str | None, revs: list[str]):
     spec = repo.registry().select(name)
     states = table_history(repo, spec.name, revs)
-    versions = row_versions(spec.schema, steps(repo, spec.schema, states))
-    header, rows = timeline(spec.schema, versions)
+    versions = history_versions(spec.schema, steps(repo, spec.schema, states))
+    header, rows = history_timeline(spec.schema, versions)
     return spec, header, rows
 
 

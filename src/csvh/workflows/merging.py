@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .. import gitx
-from ..algebra import apply_resolutions, read_resolutions
+from ..algebra import rows_merge_apply_resolutions, rows_merge_read_resolutions
 from ..csvio import read_csv_path
 from ..domain import DomainError, Repo
 
@@ -36,9 +36,9 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
         source = f"{repo.csvh_dir.name}/conflicts/{cf.name}"
         with read_csv_path(cf) as (header, rows):
             rows = list(rows)
-            res = read_resolutions(spec.schema, header, rows, side, source=source)
+            res = rows_merge_read_resolutions(spec.schema, header, rows, side, source=source)
         store = repo.store(spec)
-        store.write_working(apply_resolutions(spec.schema, store.read_working(), res))
+        store.write_working(rows_merge_apply_resolutions(spec.schema, store.read_working(), res))
         gitx.git_add(repo.git, spec.path)
         cf.unlink()
         msgs.append(f"{spec.name}: resolved {len(rows)} conflict(s); staged {spec.path}")

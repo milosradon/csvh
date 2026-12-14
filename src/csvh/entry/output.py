@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import IO
 
 from .. import gitx
-from ..algebra import DELETE, INSERT, Row, RowChange, Schema, effective_changeset
+from ..algebra import DELETE, INSERT, Row, RowChange, Schema, rows_diff_to_changeset
 from ..csvio import write_csv
 from ..domain import DomainError, Repo
 
@@ -160,7 +160,7 @@ def change_json(schema: Schema, c: RowChange) -> dict:
 def write_changes(sink: Sink, schema: Schema, changes: list[RowChange], fmt: str,
                   indent: str = "") -> None:
     if fmt == "csv":
-        header, rows = effective_changeset(schema, changes)
+        header, rows = rows_diff_to_changeset(schema, changes)
         write_csv(sink.stream, header, rows)
     elif fmt == "json":
         json.dump([change_json(schema, c) for c in changes], sink.stream, indent=2,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .. import gitx
-from ..algebra import summarize
+from ..algebra import rows_diff_summarize
 from ..domain import WORKING, DomainError, Repo, TableSpec, diff
 
 
@@ -53,7 +53,7 @@ def require_committed_and_clean(repo: Repo, spec: TableSpec) -> None:
         raise DomainError(f"table {spec.name} is not committed yet")
     if not (repo.root / spec.path).exists():
         raise DomainError(f"{spec.path} is missing")
-    if not summarize(diff(repo, spec.name, "HEAD", WORKING)).empty:
+    if not rows_diff_summarize(diff(repo, spec.name, "HEAD", WORKING)).empty:
         raise DomainError(f"table {spec.name} has uncommitted changes; commit or discard them first")
 
 

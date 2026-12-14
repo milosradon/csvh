@@ -6,7 +6,7 @@ import io
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from ..algebra import Row, Schema, SchemaError, canonicalize, check_order
+from ..algebra import Row, Schema, SchemaError, rows_canonicalize, rows_check_order
 from ..csvio import CsvFormatError, read_csv, read_csv_path, to_bytes, write_csv
 from .. import gitx
 from ..gitx import GitRepo, ObjectReader
@@ -23,7 +23,7 @@ def parse_canonical(schema: Schema, data: bytes, source: str) -> Iterator[Row]:
         raise SchemaError(f"{source} is not canonical: header {', '.join(header) or '(empty)'}"
                           f" instead of {', '.join(schema.columns)}"
                           " (was it committed without 'csvh install'? run 'csvh check')")
-    return check_order(schema, rows, source)
+    return rows_check_order(schema, rows, source)
 
 
 def canonical_bytes(schema: Schema, data: bytes, source: str) -> bytes:
@@ -33,7 +33,7 @@ def canonical_bytes(schema: Schema, data: bytes, source: str) -> bytes:
     except UnicodeDecodeError:
         raise CsvFormatError(f"{source}: not valid UTF-8") from None
     header, rows = read_csv(io.StringIO(text, newline=""), source)
-    return to_bytes(schema.columns, canonicalize(schema, header, rows, what=source))
+    return to_bytes(schema.columns, rows_canonicalize(schema, header, rows, what=source))
 
 
 class FileStore:
@@ -70,7 +70,7 @@ class FileStore:
     def read_working(self) -> Iterator[Row]:
         """The working file in canonical order (sorted externally if large)."""
         with read_csv_path(self.working_path) as (header, rows):
-            yield from canonicalize(self.schema, header, rows, what=self.path)
+            yield from rows_canonicalize(self.schema, header, rows, what=self.path)
 
     def write_working(self, rows: Iterable[Row]) -> None:
         """Replace the working file with canonical rows (atomically)."""

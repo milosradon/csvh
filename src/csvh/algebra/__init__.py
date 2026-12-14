@@ -5,31 +5,36 @@ Nothing here knows about git or files on disk. Tables are streams of rows
 (keyless tables by the whole row).
 """
 
-from .changeset import (ApplyStats, ChangeRow, ChangeSet, OPS, apply_changeset,
-                        read_changeset, read_snapshot)
+from .changeset import (OPS, ApplyStats, ChangeRow, ChangeSet, changeset_apply, changeset_read,
+                        snapshot_read)
 from .delivery import (ALL_KEYS, LISTED_KEYS, SNAPSHOT, DeliveryRecord, KeyCollector,
-                       Provenance, make_record, make_snapshot_record, rebuild_delivered,
-                       record_name)
+                       Provenance, delivery_name, delivery_rebuild, delivery_record,
+                       delivery_snapshot_record)
 from .errors import ChangeSetError, SchemaError
-from .join import merge_join
+from .history import (TIMELINE_COLUMNS, Step, Version, history_timeline, history_trace,
+                      history_versions)
+from .join import rows_join
 from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, OURS, THEIRS, Conflict,
-                    Resolutions, apply_resolutions, conflict_table, merge3, read_resolutions)
-from .rowdiff import (DELETE, INSERT, UPDATE, UPSERT, Hunk, RowChange, Summary,
-                      diff_rows, effective_changeset, pair_hunks, summarize)
+                    Resolutions, rows_merge, rows_merge_apply_resolutions,
+                    rows_merge_conflict_table, rows_merge_read_resolutions)
+from .rowdiff import (DELETE, INSERT, UPDATE, UPSERT, Hunk, RowChange, Summary, rows_diff,
+                      rows_diff_pair_hunks, rows_diff_summarize, rows_diff_to_changeset)
 from .schema import Key, Row, Schema
-from .sorting import DEFAULT_MAX_IN_MEMORY, canonicalize, check_order, sort_rows
-from .versions import TIMELINE_COLUMNS, Step, Version, row_versions, timeline, trace
+from .sorting import DEFAULT_MAX_IN_MEMORY, rows_canonicalize, rows_check_order, rows_sort
 
 __all__ = [
     "ADD_ADD", "ALL_KEYS", "CELL", "CONFLICT_COLUMNS", "DEFAULT_MAX_IN_MEMORY", "DELETE",
-    "DELETE_MODIFY", "INSERT", "LISTED_KEYS", "OPS", "SNAPSHOT", "TIMELINE_COLUMNS",
-    "UPDATE", "UPSERT",
+    "DELETE_MODIFY", "INSERT", "LISTED_KEYS", "OPS", "OURS", "SNAPSHOT", "THEIRS",
+    "TIMELINE_COLUMNS", "UPDATE", "UPSERT",
     "ApplyStats", "ChangeRow", "ChangeSet", "ChangeSetError", "Conflict", "DeliveryRecord",
-    "Hunk", "Key", "KeyCollector", "Provenance", "Row", "RowChange", "Schema", "SchemaError",
-    "Step", "Summary", "Version",
-    "apply_changeset", "canonicalize", "check_order", "conflict_table", "diff_rows",
-    "effective_changeset", "make_record", "make_snapshot_record", "merge3", "merge_join", "OURS", "THEIRS", "Resolutions", "apply_resolutions",
-    "read_resolutions",
-    "pair_hunks", "read_changeset", "read_snapshot", "rebuild_delivered", "record_name",
-    "row_versions", "sort_rows", "summarize", "timeline", "trace",
+    "Hunk", "Key", "KeyCollector", "Provenance", "Resolutions", "Row", "RowChange", "Schema",
+    "SchemaError", "Step", "Summary", "Version",
+    "changeset_apply", "changeset_read",
+    "delivery_name", "delivery_rebuild", "delivery_record", "delivery_snapshot_record",
+    "history_timeline", "history_trace", "history_versions",
+    "rows_canonicalize", "rows_check_order", "rows_join", "rows_sort",
+    "rows_diff", "rows_diff_pair_hunks", "rows_diff_summarize", "rows_diff_to_changeset",
+    "rows_merge", "rows_merge_apply_resolutions", "rows_merge_conflict_table",
+    "rows_merge_read_resolutions",
+    "snapshot_read",
 ]

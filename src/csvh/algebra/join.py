@@ -11,7 +11,7 @@ T = TypeVar("T")
 _END = object()
 
 
-def merge_join(key: Callable[[Any], Any], *streams: Iterable[Any],
+def rows_join(key: Callable[[Any], Any], *streams: Iterable[Any],
                names: tuple[str, ...] | None = None) -> Iterator[tuple[Any, list[list[Any]]]]:
     """Walk sorted streams together.
 

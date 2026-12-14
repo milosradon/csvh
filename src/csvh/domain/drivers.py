@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import Conflict, RowChange, canonicalize, conflict_table, diff_rows, merge3
+from ..algebra import (Conflict, RowChange, rows_canonicalize, rows_diff, rows_merge,
+                       rows_merge_conflict_table)
 from ..csvio import read_csv, to_bytes
 from ..store import canonical_bytes, parse_canonical
 from .checks import blob_problem
@@ -38,7 +39,7 @@ def _rows(spec: TableSpec, data: bytes, source: str):
     if not data:
         return iter(())
     header, rows = read_csv(io.StringIO(data.decode("utf-8-sig"), newline=""), source)
-    return canonicalize(spec.schema, header, rows, what=source)
+    return rows_canonicalize(spec.schema, header, rows, what=source)
 
 
 def diff_files(repo: Repo, path: str, old: bytes, new: bytes
@@ -47,7 +48,7 @@ def diff_files(repo: Repo, path: str, old: bytes, new: bytes
     spec = repo.registry().by_path(path)
     if spec is None:
         return None
-    return spec, list(diff_rows(spec.schema, _rows(spec, old, f"a/{path}"),
+    return spec, list(rows_diff(spec.schema, _rows(spec, old, f"a/{path}"),
                                 _rows(spec, new, f"b/{path}")))
 
 
@@ -55,7 +56,7 @@ def diff_files(repo: Repo, path: str, old: bytes, new: bytes
 class MergeResult:
     data: bytes                       # the merged file (%A)
     spec: TableSpec | None            # None: not a table, merged as text
-    how: str                          # "lines" (git merge-file), "keys" (merge3), "text"
+    how: str                          # "lines" (git merge-file), "keys" (rows_merge), "text"
     conflicts: list[Conflict] = field(default_factory=list)
     text_conflicts: int = 0           # conflict markers left by a text merge
     error: str = ""                   # why a table was merged as text
@@ -85,7 +86,7 @@ def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> 
             b = p.read_bytes()
             return iter(()) if not b else parse_canonical(spec.schema, b, f"{side} {path}")
         conflicts: list[Conflict] = []
-        merged = to_bytes(spec.columns, list(merge3(
+        merged = to_bytes(spec.columns, list(rows_merge(
             spec.schema, rows(base, "base"), rows(ours, "ours"), rows(theirs, "theirs"),
             conflicts)))
     except CsvhError as e:
@@ -95,7 +96,7 @@ def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> 
 
 def write_conflicts(repo: Repo, spec: TableSpec, conflicts: list[Conflict]) -> Path:
     """Write .csvh/conflicts/<table>.csv (ignored by git)."""
-    header, rows = conflict_table(spec.schema, conflicts)
+    header, rows = rows_merge_conflict_table(spec.schema, conflicts)
     p = repo.conflict_file(spec.name)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(to_bytes(header, rows))

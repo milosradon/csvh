@@ -3,10 +3,10 @@ import random
 import pytest
 
 from csvh.algebra import (ALL_KEYS, LISTED_KEYS, ApplyStats, ChangeSetError, DeliveryRecord,
-                          KeyCollector, Provenance, Schema, SchemaError, apply_changeset,
-                          canonicalize, diff_rows, effective_changeset, make_record,
-                          make_snapshot_record, read_changeset, read_snapshot,
-                          rebuild_delivered, record_name)
+                          KeyCollector, Provenance, Schema, SchemaError, changeset_apply,
+                          changeset_read, delivery_name, delivery_rebuild, delivery_record,
+                          delivery_snapshot_record, rows_canonicalize, rows_diff,
+                          rows_diff_to_changeset, snapshot_read)
 
 S = Schema.of(["id", "name", "age"], ["id"])          # columns: age, id, name
 TABLE = [("10", "1", "a"), ("20", "2", "b"), ("30", "3", "c")]
@@ -14,9 +14,9 @@ PROV = Provenance("3fa9c1" + "0" * 58, "supplier.csv", "2026-12-12T15:30:00Z", "
 
 
 def apply(header, rows, forced_op=None, table=TABLE, **kw):
-    cs = read_changeset(S, tuple(header), rows, forced_op=forced_op, **kw)
+    cs = changeset_read(S, tuple(header), rows, forced_op=forced_op, **kw)
     stats, keys = ApplyStats(), KeyCollector()
-    result = list(apply_changeset(table, cs, stats=stats, on_key=keys))
+    result = list(changeset_apply(table, cs, stats=stats, on_key=keys))
     return result, cs, stats, keys
 
 
@@ -57,7 +57,7 @@ def test_changeset_validation():
     with pytest.raises(ChangeSetError, match="unknown _op 'merge'"):
         apply(("id", "_op"), [("1", "merge")])
     with pytest.raises(SchemaError, match="needs a table with key"):
-        read_changeset(Schema.of(["a"]), ("a",), [])
+        changeset_read(Schema.of(["a"]), ("a",), [])
 
 
 def test_large_changeset_is_sorted_externally():
@@ -67,12 +67,12 @@ def test_large_changeset_is_sorted_externally():
 
 
 def test_snapshot():
-    rows = list(read_snapshot(S, ("name", "age", "id"), [("x", "1", "9"), ("a", "10", "1")]))
+    rows = list(snapshot_read(S, ("name", "age", "id"), [("x", "1", "9"), ("a", "10", "1")]))
     assert rows == [("10", "1", "a"), ("1", "9", "x")]
     with pytest.raises(ChangeSetError, match="must not have"):
-        read_snapshot(S, ("age", "id", "name", "_op"), [])
+        snapshot_read(S, ("age", "id", "name", "_op"), [])
     with pytest.raises(SchemaError, match="missing column"):
-        list(read_snapshot(S, ("id", "name"), []))
+        list(snapshot_read(S, ("id", "name"), []))
 
 
 def test_effective_changeset_reapplies_to_end_state():
@@ -80,19 +80,19 @@ def test_effective_changeset_reapplies_to_end_state():
     for _ in range(30):
         def state():
             ids = rnd.sample(range(40), rnd.randint(0, 25))
-            return list(canonicalize(S, S.columns, [(str(rnd.randint(0, 3)), str(i),
+            return list(rows_canonicalize(S, S.columns, [(str(rnd.randint(0, 3)), str(i),
                                                      rnd.choice("abc")) for i in ids]))
         a, b = state(), state()
-        header, rows = effective_changeset(S, diff_rows(S, a, b))
-        cs = read_changeset(S, header, list(rows))
-        assert list(apply_changeset(a, cs)) == b
+        header, rows = rows_diff_to_changeset(S, rows_diff(S, a, b))
+        cs = changeset_read(S, header, list(rows))
+        assert list(changeset_apply(a, cs)) == b
 
 
 # ---- delivery records ------------------------------------------------------------
 
 def test_record_name():
-    assert record_name(PROV) == "20261212T153000Z-3fa9c1-supplier"
-    assert record_name(Provenance("ab" * 32, "stdin", "2026-01-02T03:04:05Z", "Q4 prices!")) \
+    assert delivery_name(PROV) == "20261212T153000Z-3fa9c1-supplier"
+    assert delivery_name(Provenance("ab" * 32, "stdin", "2026-01-02T03:04:05Z", "Q4 prices!")) \
         == "20260102T030405Z-ababab-Q4-prices"
 
 
@@ -100,9 +100,9 @@ def test_full_copy_needs_no_keys_file():
     full = [(r[1], r[2], r[0]) for r in TABLE]           # id, name, age
     result, cs, stats, keys = apply(("id", "name", "age"), full, "upsert")
     assert stats.summary.empty
-    rec, keys_file = make_record("upsert", cs, stats, PROV, keys)
+    rec, keys_file = delivery_record("upsert", cs, stats, PROV, keys)
     assert rec.keys == ALL_KEYS and keys_file is None and rec.op == "upsert"
-    header, rows = rebuild_delivered(S, rec, result)
+    header, rows = delivery_rebuild(S, rec, result)
     assert header == ("age", "id", "name") and list(rows) == TABLE
 
 
@@ -111,13 +111,13 @@ def test_partial_mixed_delivery_rebuilds_exactly():
                  ("1", "10", "upsert")]                     # includes a no-op upsert
     header_in = ("id", "age", "_op")
     result, cs, stats, keys = apply(header_in, delivered)
-    rec, keys_file = make_record("apply", cs, stats, PROV, keys)
+    rec, keys_file = delivery_record("apply", cs, stats, PROV, keys)
     assert rec.keys == LISTED_KEYS and rec.op is None and rec.had_op_column
     assert keys_file[0] == ("id", "_op")
 
     rec2 = DeliveryRecord.from_json(rec.to_json())          # json round trip
     assert rec2 == rec
-    header, rows = rebuild_delivered(S, rec2, result, keys_file)
+    header, rows = delivery_rebuild(S, rec2, result, keys_file)
     assert header == ("age", "id", "_op")
     assert list(rows) == [("10", "1", "upsert"), ("20", "2", "update"), ("", "3", "delete"),
                           ("40", "4", "insert")]
@@ -125,13 +125,13 @@ def test_partial_mixed_delivery_rebuilds_exactly():
 
 def test_rebuild_detects_mismatch():
     result, cs, stats, keys = apply(("id", "_op"), [("3", "delete")])
-    rec, keys_file = make_record("apply", cs, stats, PROV, keys)
+    rec, keys_file = delivery_record("apply", cs, stats, PROV, keys)
     with pytest.raises(SchemaError, match="still in the table"):
-        list(rebuild_delivered(S, rec, TABLE, keys_file)[1])
+        list(delivery_rebuild(S, rec, TABLE, keys_file)[1])
 
 
 def test_snapshot_record():
-    rec = make_snapshot_record(PROV)
+    rec = delivery_snapshot_record(PROV)
     assert DeliveryRecord.from_json(rec.to_json()) == rec
     assert rec.to_json().keys() == {"format", "command", "provenance"}
-    assert list(rebuild_delivered(S, rec, TABLE)[1]) == TABLE
+    assert list(delivery_rebuild(S, rec, TABLE)[1]) == TABLE

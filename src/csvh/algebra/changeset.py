@@ -6,10 +6,10 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from .errors import ChangeSetError, SchemaError
-from .join import merge_join
+from .join import rows_join
 from .rowdiff import DELETE, INSERT, UPDATE, UPSERT, RowChange, Summary
 from .schema import Key, Row, Schema
-from .sorting import DEFAULT_MAX_IN_MEMORY, canonicalize, sort_rows
+from .sorting import DEFAULT_MAX_IN_MEMORY, rows_canonicalize, rows_sort
 
 OPS = (INSERT, UPDATE, UPSERT, DELETE)
 
@@ -37,7 +37,7 @@ class ChangeSet:
     forced_op: str | None
 
 
-def read_changeset(schema: Schema, header: tuple[str, ...], rows: Iterable[Row], *,
+def changeset_read(schema: Schema, header: tuple[str, ...], rows: Iterable[Row], *,
                    forced_op: str | None = None, op_column: str = "_op",
                    max_in_memory: int = DEFAULT_MAX_IN_MEMORY,
                    source: str = "change set") -> ChangeSet:
@@ -81,7 +81,7 @@ def read_changeset(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
 
     def change_rows() -> Iterator[ChangeRow]:
         prev = None
-        for item in sort_rows(to_items(), sort_key, max_in_memory):
+        for item in rows_sort(to_items(), sort_key, max_in_memory):
             k = sort_key(item)
             if k == prev:
                 raise ChangeSetError(f"{source}: duplicate key ({schema.key_desc(k)})")
@@ -102,7 +102,7 @@ class ApplyStats:
     ops_seen: set[str] = field(default_factory=set)
 
 
-def apply_changeset(table: Iterable[Row], cs: ChangeSet, *,
+def changeset_apply(table: Iterable[Row], cs: ChangeSet, *,
                     stats: ApplyStats | None = None,
                     on_change: Callable[[RowChange], None] | None = None,
                     on_key: Callable[[Key, str], None] | None = None) -> Iterator[Row]:
@@ -122,7 +122,7 @@ def apply_changeset(table: Iterable[Row], cs: ChangeSet, *,
         if on_change:
             on_change(c)
 
-    for k, (old, chg) in merge_join(lambda x: _key(schema, x), table, cs.rows,
+    for k, (old, chg) in rows_join(lambda x: _key(schema, x), table, cs.rows,
                                     names=("table", "change set")):
         if len(old) > 1:
             raise SchemaError(f"duplicate key in table: ({schema.key_desc(k)})")
@@ -168,11 +168,11 @@ def _key(schema: Schema, x) -> Key:
     return x.key if isinstance(x, ChangeRow) else schema.key_of(x)
 
 
-def read_snapshot(schema: Schema, header: tuple[str, ...], rows: Iterable[Row], *,
+def snapshot_read(schema: Schema, header: tuple[str, ...], rows: Iterable[Row], *,
                   op_column: str = "_op",
                   max_in_memory: int = DEFAULT_MAX_IN_MEMORY,
                   source: str = "snapshot") -> Iterator[Row]:
     """A snapshot delivery as canonical rows: exactly the table's columns, unique keys."""
     if op_column in header and op_column not in schema.columns:
         raise ChangeSetError(f"{source}: a snapshot must not have an {op_column!r} column")
-    return canonicalize(schema, header, rows, max_in_memory, what=source)
+    return rows_canonicalize(schema, header, rows, max_in_memory, what=source)
