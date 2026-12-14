@@ -99,7 +99,7 @@ def diff(repo: Repo, name: str, a: str | None, b: str | None) -> list[RowChange]
 
     def state(rev):
         if rev is WORKING:
-            return repo.store(spec).read_working()
+            return repo.table_storage(spec).read_working()
         blob = repo.content_id(name, rev)
         if blob is None:
             return iter(())

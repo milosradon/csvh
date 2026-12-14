@@ -158,7 +158,7 @@ class Repo:
 
     # ---- tables ---------------------------------------------------------------
 
-    def store(self, spec: TableSpec, path: str | None = None) -> FileTable:
+    def table_storage(self, spec: TableSpec, path: str | None = None) -> FileTable:
         if spec.storage != "file":
             raise DomainError(f"storage {spec.storage!r} is not implemented yet")
         return FileTable(self.git, self.objects, self.root, path or spec.path, spec.schema)

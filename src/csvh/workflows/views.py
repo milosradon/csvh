@@ -29,7 +29,7 @@ def status(repo: Repo) -> list[TableStatus]:
     for spec in sorted(repo.registry().tables.values(), key=lambda t: t.name):
         conflicts = ("" if not repo.conflict_file(spec.name).exists()
                      else "pending" if repo.has_conflicts(spec) else "stale")
-        store = repo.store(spec)
+        store = repo.table_storage(spec)
         if not store.working_exists():
             out.append(TableStatus(spec, "missing", conflicts=conflicts))
             continue

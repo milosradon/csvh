@@ -37,7 +37,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
         with read_csv_path(cf) as (header, rows):
             rows = list(rows)
             res = rows_merge_read_resolutions(spec.schema, header, rows, side, source=source)
-        store = repo.store(spec)
+        store = repo.table_storage(spec)
         store.write_working(rows_merge_apply_resolutions(spec.schema, store.read_working(), res))
         gitx.git_add(repo.git, spec.path)
         cf.unlink()
