@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from .errors import SchemaError
+from .errors import ChangeSetError, SchemaError
 from .join import merge_join
 from .schema import Key, Row, Schema
 
 CELL, DELETE_MODIFY, ADD_ADD = "cell", "delete-modify", "add-add"
 CONFLICT_COLUMNS = ("kind", "column", "base", "ours", "theirs", "resolved")
+KEEP, DELETE_ROW = "keep", "delete"
+OURS, THEIRS = "ours", "theirs"
 
 
 @dataclass(frozen=True)
@@ -82,3 +84,90 @@ def conflict_table(schema: Schema, conflicts: Iterable[Conflict], prefix: str = 
     header = schema.key + tuple(prefix + c for c in CONFLICT_COLUMNS)
     rows = (c.key + (c.kind, c.column, c.base, c.ours, c.theirs, "") for c in conflicts)
     return header, rows
+
+
+# ---- resolving ----------------------------------------------------------------------
+
+@dataclass
+class Resolutions:
+    edits: dict[Key, dict[int, str]]    # key -> {column index: value}
+    deletes: set[Key]
+
+
+def read_resolutions(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
+                     side: str | None = None, prefix: str = "_",
+                     source: str = "conflict file") -> Resolutions:
+    """Decisions from a filled-in conflict file.
+
+    ``_resolved`` is ``ours``, ``theirs``, ``base`` (cell conflicts) or ``=<value>``
+    (``=`` alone for an empty value); for delete-modify conflicts ``keep``, ``delete``,
+    ``ours`` or ``theirs``. An empty ``_resolved`` takes ``side`` if given, and is an
+    error otherwise.
+    """
+    expected = schema.key + tuple(prefix + c for c in CONFLICT_COLUMNS)
+    if tuple(header) != expected:
+        raise ChangeSetError(f"{source}: the header must be {', '.join(expected)}")
+    nk = len(schema.key)
+    edits: dict[Key, dict[int, str]] = {}
+    deletes: set[Key] = set()
+    unresolved = 0
+    for line, row in enumerate(rows, start=2):
+        key = tuple(row[:nk])
+        kind, column, base, ours, theirs, res = row[nk:]
+        where = f"{source}, line {line}"
+        if not res:
+            if side is None:
+                unresolved += 1
+                continue
+            res = side
+        if kind == DELETE_MODIFY:
+            choice = {OURS: ours, THEIRS: theirs}.get(res, res)
+            if choice not in (KEEP, DELETE_ROW):
+                raise ChangeSetError(f"{where}: _resolved of a {kind} conflict must be "
+                                     "keep, delete, ours or theirs")
+            if choice == DELETE_ROW:
+                deletes.add(key)
+            continue
+        if kind not in (CELL, ADD_ADD):
+            raise ChangeSetError(f"{where}: unknown conflict kind {kind!r}")
+        if column not in schema.columns or column in schema.key:
+            raise ChangeSetError(f"{where}: {column!r} is not a non-key column of the table")
+        if res == OURS:
+            value = ours
+        elif res == THEIRS:
+            value = theirs
+        elif res == "base" and kind == CELL:
+            value = base
+        elif res.startswith("="):
+            value = res[1:]
+        else:
+            raise ChangeSetError(f"{where}: _resolved must be ours, theirs, "
+                                 f"{'base, ' if kind == CELL else ''}or =<value> (got {res!r})")
+        edits.setdefault(key, {})[schema.columns.index(column)] = value
+    if unresolved:
+        raise ChangeSetError(f"{source}: {unresolved} conflict(s) have no _resolved value; "
+                             "fill them in, or use --ours or --theirs")
+    both = deletes & edits.keys()
+    if both:
+        raise ChangeSetError(f"{source}: row ({schema.key_desc(next(iter(both)))}) "
+                             "is deleted and also has cell resolutions")
+    return Resolutions(edits, deletes)
+
+
+def apply_resolutions(schema: Schema, rows: Iterable[Row], res: Resolutions) -> Iterator[Row]:
+    """The table with the decisions applied (fails at the end if a key is missing)."""
+    seen: set[Key] = set()
+    for row in rows:
+        k = schema.key_of(row)
+        if k in res.deletes:
+            seen.add(k)
+            continue
+        cells = res.edits.get(k)
+        if cells:
+            seen.add(k)
+            row = tuple(cells.get(i, v) for i, v in enumerate(row))
+        yield row
+    missing = (res.edits.keys() | res.deletes) - seen
+    if missing:
+        raise ChangeSetError(f"the table has no row with key "
+                             f"({schema.key_desc(min(missing))}) named in the conflict file")

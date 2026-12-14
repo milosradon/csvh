@@ -24,7 +24,9 @@ def install(repo: Repo, command: list[str]) -> list[str]:
     git.config_set("filter.csvh.smudge", "cat")       # required needs an explicit smudge
     git.config_set("filter.csvh.required", "true")
     git.config_set("diff.csvh.command", f"{cmd} diff-driver")
-    msgs = ["registered the csvh filter and diff driver in .git/config"]
+    git.config_set("merge.csvh.name", "csvh: merge tables by key")
+    git.config_set("merge.csvh.driver", f"{cmd} merge-driver %O %A %B %P")
+    msgs = ["registered the csvh filter, diff and merge drivers in the git config"]
     hooks = git.git_path("hooks")
     hooks.mkdir(parents=True, exist_ok=True)
     for name in HOOKS:

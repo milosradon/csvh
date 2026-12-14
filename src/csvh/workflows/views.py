@@ -19,14 +19,15 @@ class TableStatus:
     state: str                    # clean, modified, new, missing, invalid
     summary: Summary | None = None
     detail: str = ""
-    conflicts: bool = False
+    conflicts: str = ""            # "", "pending" or "stale" (a leftover conflict file)
 
 
 def status(repo: Repo) -> list[TableStatus]:
     head = repo.git.head()
     out = []
     for spec in sorted(repo.registry().tables.values(), key=lambda t: t.name):
-        conflicts = repo.conflict_file(spec.name).exists()
+        conflicts = ("" if not repo.conflict_file(spec.name).exists()
+                     else "pending" if repo.has_conflicts(spec) else "stale")
         store = repo.store(spec)
         if not store.working_exists():
             out.append(TableStatus(spec, "missing", conflicts=conflicts))

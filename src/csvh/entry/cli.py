@@ -10,14 +10,14 @@ from pathlib import Path
 
 from .. import CsvhError, __version__
 from ..algebra import Summary, summarize
-from ..domain import ConstantViolation, Repo, clean, diff_files
+from ..domain import ConstantViolation, Repo, clean, diff_files, merge_files, write_conflicts
 from ..gitx import GitError
 from .. import workflows as wf
 from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
                      write_changes, write_rows)
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT = 0, 1, 2, 3, 4
-INTERNAL = {"filter-clean", "diff-driver", "hook"}
+INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "hook"}
 NO_REPO_NEEDED = INTERNAL | {"install", "init", "git"}
 
 
@@ -157,8 +157,10 @@ def cmd_status(args) -> int:
             line += f" {s.summary}"
         if s.detail:
             line += f": {s.detail}"
-        if s.conflicts:
+        if s.conflicts == "pending":
             line += "  [unresolved conflicts; run 'csvh resolve']"
+        elif s.conflicts == "stale":
+            line += "  [leftover conflict file of an aborted merge; 'csvh resolve' removes it]"
         print(line)
     return EXIT_OK
 
@@ -328,6 +330,40 @@ def cmd_diff_driver(args) -> int:
     return EXIT_OK
 
 
+def cmd_merge_driver(args) -> int:
+    """git merge driver: %O %A %B %P. Writes the result into %A; non-zero = conflicts."""
+    base, ours, theirs = (Path(p).resolve() for p in (args.base, args.ours, args.theirs))
+    try:
+        repo = _repo()
+        r = merge_files(repo, args.path, base, ours, theirs)
+    except CsvhError as e:
+        print(f"csvh: cannot merge {args.path}: {e}", file=sys.stderr)
+        return EXIT_ERROR                       # %A stays "ours"; git marks a conflict
+    ours.write_bytes(r.data)
+    if r.error:
+        print(f"csvh: {args.path}: merged as text ({r.error})", file=sys.stderr)
+    if r.spec is None or r.how == "text":
+        return EXIT_ERROR if r.text_conflicts else EXIT_OK
+    if r.conflicts:
+        cf = write_conflicts(repo, r.spec, r.conflicts)
+        print(f"csvh: {r.spec.name}: {len(r.conflicts)} conflict(s) merging {args.path}; "
+              f"decide them in column _resolved of {repo.rel(cf)}, "
+              f"then run 'csvh resolve -t {r.spec.name}' (or --ours/--theirs)",
+              file=sys.stderr)
+        return EXIT_ERROR
+    repo.conflict_file(r.spec.name).unlink(missing_ok=True)      # leftover of an earlier merge
+    if r.how == "keys":
+        print(f"csvh: {r.spec.name}: merged {args.path} by key", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_resolve(args) -> int:
+    side = "ours" if args.ours else "theirs" if args.theirs else None
+    for m in wf.resolve(_repo(), args.table, side):
+        print(m)
+    return EXIT_OK
+
+
 def cmd_hook(args) -> int:
     repo = _repo()
     if args.name == "pre-commit":
@@ -456,10 +492,21 @@ def build_parser() -> argparse.ArgumentParser:
     s = cmd("check", cmd_check, "validate committed tables (canonical, keys, fixed properties)")
     s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
 
+    s = cmd("resolve", cmd_resolve,
+            "apply the decisions in .csvh/conflicts/<table>.csv after a merge and stage the table")
+    s.add_argument("-t", "--table", help="table name (default: every table with conflicts)")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--ours", action="store_true", help="decide undecided conflicts for our side")
+    g.add_argument("--theirs", action="store_true",
+                   help="decide undecided conflicts for their side")
+
     s = cmd("filter-clean", cmd_filter_clean, "git clean filter", internal=True)
     s.add_argument("path")
     s = cmd("diff-driver", cmd_diff_driver, "git diff driver", internal=True)
     s.add_argument("args", nargs="*")
+    s = cmd("merge-driver", cmd_merge_driver, "git merge driver", internal=True)
+    for a in ("base", "ours", "theirs", "path"):
+        s.add_argument(a)
     s = cmd("hook", cmd_hook, "git hook", internal=True)
     s.add_argument("name")
     s.add_argument("args", nargs="*")

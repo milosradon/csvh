@@ -21,7 +21,7 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
         raise DomainError(f"unknown delivery command: {command}")
     spec = repo.registry().select(name)
     require_committed_and_clean(repo, spec)
-    if repo.conflict_file(spec.name).exists():
+    if repo.has_conflicts(spec):
         raise DomainError(f"table {spec.name} has unresolved merge conflicts")
     working = repo.root / spec.path
     tmp = None if dry else working.with_name(working.name + ".csvh-new")

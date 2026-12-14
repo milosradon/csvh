@@ -191,9 +191,9 @@ src/csvh/
 - **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → applying change sets in `algebra`, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
 
 ### 9. Merge conflicts: a separate conflict file
-- **The merge driver** (`csvh merge-driver %O %A %B %P`) tries `git merge-file` on the canonical blobs first. If that conflicts, it runs the key-aware `merge3` in L1.
+- **The merge driver** (`csvh merge-driver %O %A %B %P`, attribute `merge=csvh`) tries `git merge-file` on the canonical blobs first. If that conflicts (or its result isn't canonical with unique keys), it runs the key-aware `merge3` in L1. A side that can't be read as the table (e.g. committed without the filter) is merged as text with git's conflict markers, and the driver says why. Files that aren't tables are merged as text.
 - **When conflicts remain**, the driver writes:
-  - the **table** (`%A`) as valid canonical csv. Conflicting cells hold *ours*, and rows with a delete/modify conflict are kept.
+  - the **table** (`%A`) as valid canonical csv. Conflicting cells hold *ours*, and rows with a delete/modify conflict are kept. (When this equals our version, git leaves the working file as it was.)
   - **`.csvh/conflicts/<table>.csv`**, which lists one conflict per line:
 
     | key cols… | `_kind` | `_column` | `_base` | `_ours` | `_theirs` | `_resolved` |
@@ -203,8 +203,17 @@ src/csvh/
     | 12 | add-add | age | | 30 | 31 | |
 
   It then exits non-zero, so git marks the path as unmerged.
-- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The pre-commit hook refuses a commit while a table's conflict file exists, so an unresolved merge can't be committed by accident.
-- **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
+- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The pre-commit hook refuses a commit while a table's conflict file is pending, so an unresolved merge can't be committed by accident, not even after a plain `git add`. Deliveries to the table are refused too.
+- **Pending vs stale:** a conflict file is pending while a merge, cherry-pick, revert or rebase is in progress or the table is unmerged. After `git merge --abort` it is stale: it blocks nothing, `csvh status` mentions it, and `csvh resolve` removes it.
+- **Resolving:** fill in `_resolved`:
+
+    | conflict | `_resolved` |
+    |---|---|
+    | cell | `ours`, `theirs`, `base`, or `=<value>` (`=` alone: empty value) |
+    | add-add | `ours`, `theirs`, or `=<value>` |
+    | delete-modify | `keep`, `delete`, `ours` or `theirs` |
+
+  A literal value needs the `=` so that it can't be confused with the keywords, and so that an empty `_resolved` always means "not decided yet". Then `csvh resolve [-t T]` writes the decisions into the table, deletes the conflict file and runs `git add`; without `-t` it resolves every table with a conflict file. Undecided conflicts are an error, unless `--ours` or `--theirs` decides them. `csvh status` lists tables with pending conflicts.
 - The `_` prefix is the same configurable prefix as `_op` in change sets.
 
 ### 10. Guarding against clones without `csvh install`

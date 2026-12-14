@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import io
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from .. import CsvhError
-from ..algebra import RowChange, canonicalize, diff_rows
-from ..csvio import read_csv
-from ..store import canonical_bytes
+from ..algebra import Conflict, RowChange, canonicalize, conflict_table, diff_rows, merge3
+from ..csvio import read_csv, to_bytes
+from ..store import canonical_bytes, parse_canonical
+from .checks import blob_problem
 from .registry import TableSpec
 from .repo import Repo
 
@@ -46,3 +49,54 @@ def diff_files(repo: Repo, path: str, old: bytes, new: bytes
         return None
     return spec, list(diff_rows(spec.schema, _rows(spec, old, f"a/{path}"),
                                 _rows(spec, new, f"b/{path}")))
+
+
+@dataclass
+class MergeResult:
+    data: bytes                       # the merged file (%A)
+    spec: TableSpec | None            # None: not a table, merged as text
+    how: str                          # "lines" (git merge-file), "keys" (merge3), "text"
+    conflicts: list[Conflict] = field(default_factory=list)
+    text_conflicts: int = 0           # conflict markers left by a text merge
+    error: str = ""                   # why a table was merged as text
+
+    @property
+    def clean(self) -> bool:
+        return not self.conflicts and not self.text_conflicts
+
+
+def merge_files(repo: Repo, path: str, base: Path, ours: Path, theirs: Path) -> MergeResult:
+    """Merge driver: git merge-file first; if that conflicts, the key-aware merge.
+
+    A table that can't be read as a table (e.g. its schema differs between the
+    sides) is merged as text, leaving git's conflict markers.
+    """
+    data, n = repo.git.merge_file(str(ours), str(base), str(theirs))
+    try:
+        spec = repo.registry().by_path(path)
+    except CsvhError as e:
+        return MergeResult(data, None, "text", text_conflicts=n, error=str(e))
+    if spec is None:
+        return MergeResult(data, None, "text", text_conflicts=n)
+    if n == 0 and blob_problem(spec.schema, data, path) is None:
+        return MergeResult(data, spec, "lines")
+    try:
+        def rows(p: Path, side: str):
+            b = p.read_bytes()
+            return iter(()) if not b else parse_canonical(spec.schema, b, f"{side} {path}")
+        conflicts: list[Conflict] = []
+        merged = to_bytes(spec.columns, list(merge3(
+            spec.schema, rows(base, "base"), rows(ours, "ours"), rows(theirs, "theirs"),
+            conflicts)))
+    except CsvhError as e:
+        return MergeResult(data, spec, "text", text_conflicts=max(n, 1), error=str(e))
+    return MergeResult(merged, spec, "keys", conflicts)
+
+
+def write_conflicts(repo: Repo, spec: TableSpec, conflicts: list[Conflict]) -> Path:
+    """Write .csvh/conflicts/<table>.csv (ignored by git)."""
+    header, rows = conflict_table(spec.schema, conflicts)
+    p = repo.conflict_file(spec.name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(to_bytes(header, rows))
+    return p

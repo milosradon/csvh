@@ -4,7 +4,7 @@ from .checks import Problem, blob_problem, check_commits, check_staged
 from .deliveries import (COMMANDS, OP_COLUMN, ROW_COMMANDS, DeliveryRef, Prepared,
                          delivered, find_delivery, load_record, prepare, record_files, verify)
 from .compare import Comparison, State, compare, content_states
-from .drivers import clean, diff_files
+from .drivers import MergeResult, clean, diff_files, merge_files, write_conflicts
 from .errors import ConstantViolation, DomainError
 from .history import (WORKING, TableState, deliveries_by_commit, diff, diff_blobs, read_blob,
                       steps, table_history)
@@ -20,6 +20,6 @@ __all__ = [
     "Comparison", "ConstantViolation", "DomainError", "Problem", "Registry", "Repo", "State",
     "TableSpec", "TableState",
     "attribute_line", "blob_problem", "check_commits", "check_name", "check_path",
-    "check_staged", "clean", "compare", "content_states", "diff", "diff_blobs",
+    "check_staged", "clean", "MergeResult", "merge_files", "write_conflicts", "compare", "content_states", "diff", "diff_blobs",
     "diff_files", "read_blob", "steps", "table_history",
 ]

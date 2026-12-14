@@ -12,8 +12,8 @@ from .delivery import (ALL_KEYS, LISTED_KEYS, SNAPSHOT, DeliveryRecord, KeyColle
                        record_name)
 from .errors import ChangeSetError, SchemaError
 from .join import merge_join
-from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, Conflict,
-                    conflict_table, merge3)
+from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, OURS, THEIRS, Conflict,
+                    Resolutions, apply_resolutions, conflict_table, merge3, read_resolutions)
 from .rowdiff import (DELETE, INSERT, UPDATE, UPSERT, Hunk, RowChange, Summary,
                       diff_rows, effective_changeset, pair_hunks, summarize)
 from .schema import Key, Row, Schema
@@ -28,7 +28,8 @@ __all__ = [
     "Hunk", "Key", "KeyCollector", "Provenance", "Row", "RowChange", "Schema", "SchemaError",
     "Step", "Summary", "Version",
     "apply_changeset", "canonicalize", "check_order", "conflict_table", "diff_rows",
-    "effective_changeset", "make_record", "make_snapshot_record", "merge3", "merge_join",
+    "effective_changeset", "make_record", "make_snapshot_record", "merge3", "merge_join", "OURS", "THEIRS", "Resolutions", "apply_resolutions",
+    "read_resolutions",
     "pair_hunks", "read_changeset", "read_snapshot", "rebuild_delivered", "record_name",
     "row_versions", "sort_rows", "summarize", "timeline", "trace",
 ]

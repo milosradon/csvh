@@ -21,7 +21,7 @@ IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
 
 
 def attribute_line(path: str) -> str:
-    return f"/{path} filter=csvh diff=csvh"
+    return f"/{path} filter=csvh diff=csvh merge=csvh"
 
 
 class Repo:
@@ -87,6 +87,15 @@ class Repo:
     def conflict_file(self, name: str) -> Path:
         return self.csvh_dir / "conflicts" / f"{name}.csv"
 
+    def has_conflicts(self, spec: TableSpec) -> bool:
+        """The table has a conflict file from a merge that is still going on.
+
+        A conflict file left over after ``git merge --abort`` (no operation in
+        progress, table not unmerged) is stale; ``csvh resolve`` removes it.
+        """
+        return self.conflict_file(spec.name).exists() and (
+            self.git.operation_in_progress() or self.git.is_unmerged(spec.path))
+
     # ---- registry -------------------------------------------------------------
 
     def registry(self) -> Registry:
@@ -145,7 +154,8 @@ class Repo:
         return self.git.object_id(f"{rev}:{spec.path}") if spec else None
 
     def drivers_installed(self) -> bool:
-        return self.git.config_get("filter.csvh.clean") is not None
+        return all(self.git.config_get(k) is not None
+                   for k in ("filter.csvh.clean", "diff.csvh.command", "merge.csvh.driver"))
 
     def schema(self, name: str) -> Schema:
         return self.registry().select(name).schema

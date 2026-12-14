@@ -72,8 +72,12 @@ class FileStore:
     def write_working(self, rows: Iterable[Row]) -> None:
         """Replace the working file with canonical rows (atomically)."""
         tmp = self.working_path.with_name(self.working_path.name + ".csvh-tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            write_csv(f, self.schema.columns, rows)
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                write_csv(f, self.schema.columns, rows)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.replace(self.working_path)
 
     def stage(self) -> list[str]:

@@ -219,6 +219,24 @@ class Git:
         self.run("commit", "--quiet", "--only", "-m", message, "--", *paths)
         return self.head() or ""
 
+    def merge_file(self, current: str, base: str, other: str) -> tuple[bytes, int]:
+        """Line-based 3-way merge (``git merge-file -p``): (result, number of conflicts)."""
+        p = self.run("merge-file", "-p", "-L", "ours", "-L", "base", "-L", "theirs",
+                     current, base, other, check=False)
+        if p.returncode > 127:
+            err = p.stderr.decode(errors="replace").strip()
+            raise GitError(f"git merge-file failed: {err}" if err else "git merge-file failed")
+        return p.stdout, p.returncode
+
+    def operation_in_progress(self) -> bool:
+        """A merge, cherry-pick, revert or rebase is in progress."""
+        return any(self.git_path(n).exists() for n in
+                   ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge",
+                    "rebase-apply"))
+
+    def is_unmerged(self, path: str) -> bool:
+        return bool(self.out("ls-files", "--unmerged", "--", path).strip())
+
     def staged_blob_id(self, path: str) -> str | None:
         out = self.out("ls-files", "--stage", "--", path).strip()
         return out.split()[1] if out else None

@@ -96,7 +96,7 @@ def check_staged(repo: Repo) -> list[Problem]:
             for msg in old.tables[name].constant_changes(reg.tables[name]):
                 problems.append(Problem("staged", name, msg, constant=True))
     for spec in reg.tables.values():
-        if repo.conflict_file(spec.name).exists():
+        if repo.has_conflicts(spec):
             problems.append(Problem("staged", spec.name,
                                     "unresolved merge conflicts; run 'csvh resolve'"))
         blob = repo.git.staged_blob_id(spec.path)
