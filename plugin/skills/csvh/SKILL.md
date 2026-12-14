@@ -1,6 +1,6 @@
 ---
 name: csvh
-description: Use csvh, the command line tool that keeps the history of csv tables in git and treats them as tables (rows matched by key, row and column order ignored). Use it whenever a repository has a .csvh/ folder or `filter=csvh` lines in .gitattributes, or the user mentions csvh, deliveries, change sets, or the history of a csv table. Covers setup, editing tracked tables, applying delivery files (insert/update/upsert/delete/apply/snapshot), the history views (log, show, diff, trace, timeline, compare, check), and merge conflicts.
+description: Use csvh, the command line tool that keeps the history of csv tables in git and treats them as tables (rows matched by key, row and column order ignored). Use it whenever a repository has a .csvh/ folder or `filter=csvh` lines in .gitattributes, or the user mentions csvh, deliveries, change sets, or the history of a csv table. Covers setup, editing tracked tables, applying delivery files (insert/update/upsert/delete/apply/snapshot), converting incoming files (Excel, other csv dialects, column names, value conventions) into change sets, the history views (log, show, diff, trace, timeline, compare, check), and merge conflicts.
 ---
 
 # csvh
@@ -68,7 +68,10 @@ If there is no `.git` but there is `.csvh/git`, the repository is
    in `.csvh/conflicts/<table>.csv` and applied with `csvh resolve`.
 7. Prefer a delivery over a hand edit when the change comes from a file
    someone sent: the delivery record keeps its provenance (`--label`).
-8. Run `csvh check` after anything unusual (merges, history surgery, commits
+8. **Transform originals with a script, never by hand, and never in place.**
+   When an incoming file isn't already a change set in the table's form,
+   see [Files that need transforming](#files-that-need-transforming).
+9. Run `csvh check` after anything unusual (merges, history surgery, commits
    from clones without csvh). It should print `ok`.
 
 Errors go to stderr as `csvh: error: …`. Exit codes: 0 ok, 1 error, 2 usage,
@@ -105,6 +108,34 @@ reject a file with an `_op` column; use `apply` for mixed operations.
 Deliveries are refused while a table has pending merge conflicts.
 
 Details, delivery records and options: [references/deliveries.md](references/deliveries.md).
+
+## Files that need transforming
+
+Delivered files are often not a change set yet: Excel or another csv
+dialect or encoding, other column names, other conventions for numbers,
+dates, booleans, blanks or keys. Cells are compared as exact strings, so
+`0.4` vs `0.40` is an update, and `a-100` vs `A-100` is a new row. Before
+converting:
+
+- Leave the original untouched in `.csvh/inbox/`; write the converted file
+  next to it or pipe it to `--file -`.
+- Look at `csvh tables --format json` and `csvh show --format csv` and
+  convert to the conventions the table already uses. Read sources as text
+  only (pandas: `dtype=str, keep_default_na=False`).
+- Leave out table columns the source doesn't have. An empty column in an
+  update blanks every value. Columns the table doesn't have can't be added.
+- Ask the user about ambiguous mappings, the meaning of blanks, and key
+  lookups. Convert representations; don't correct data.
+- Prefer `update` over `upsert` when only existing rows should change, so
+  a badly converted key fails instead of adding a row.
+- Name the original file in `-m`: the delivery record hashes the converted
+  file, not the original.
+- Check row counts and the dry run. Many `~` means a convention mismatch,
+  unexpected `+` means a key mismatch. Report the mapping, conversions and
+  dropped rows or columns before the real delivery.
+
+Pitfalls per format, column and convention, and a checklist:
+[references/transforming.md](references/transforming.md).
 
 ## Answering questions about the history
 
