@@ -13,7 +13,7 @@ def test_standalone_workflow(tmp_path, monkeypatch, run):
     assert "git/" in (d / ".csvh/.gitignore").read_text()
     assert (d / ".csvh/git/hooks/pre-commit").exists()
 
-    (d / "t.csv").write_text("id,v\n2,b\n1,a\n")
+    (d / "t.csv").write_text("id;v\n2;b\n1;a\n")
     code, out, err = run("add", "t.csv", "--key", "id")
     assert code == 0, err
     assert "standalone" in run("status")[1]
@@ -23,10 +23,10 @@ def test_standalone_workflow(tmp_path, monkeypatch, run):
     assert run("git", "status", "--porcelain")[:2] == (0, "")   # .csvh/git itself is ignored
 
     # edits are committed through `csvh git`; filter and hooks work
-    (d / "t.csv").write_text("v,id\nA,1\nb,2\n")
+    (d / "t.csv").write_text("v;id\nA;1\nb;2\n")
     assert run("git", "commit", "-qam", "edit")[0] == 0
     assert "~ id=1  v: a -> A" in run("log", "--changes")[1]
-    (d / "t.csv").write_text("id,v\n1,x\n1,y\n")
+    (d / "t.csv").write_text("id;v\n1;x\n1;y\n")
     code, _, err = run("git", "commit", "-qam", "dup")
     assert code != 0 and "pre-commit refused" in err
     run("git", "checkout", "--", "t.csv")

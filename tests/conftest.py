@@ -48,7 +48,7 @@ def repo(tmp_path, monkeypatch, run):
     d = tmp_path / "work"
     (d / "data").mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=d)
-    (d / "data" / "people.csv").write_text("id,name,age\n2,b,20\n1,a,10\n")
+    (d / "data" / "people.csv").write_text("id;name;age\n2;b;20\n1;a;10\n")
     monkeypatch.chdir(d)
     code, out, err = run("add", "data/people.csv", "--key", "id")
     assert code == 0, err

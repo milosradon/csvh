@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ..algebra import Schema
 from .errors import ConstantViolation, DomainError
 
-FORMAT = 1
+FORMAT = 2     # canonical format version: 1 = comma-separated, 2 = semicolon-separated
 STORAGES = ("file", "sharded")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _BAD_PATH = re.compile(r'[\s*?\[\]\\!#"]')

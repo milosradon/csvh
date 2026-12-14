@@ -13,23 +13,23 @@ def rows_of(text):
 
 def test_roundtrip_with_quoting():
     header = ("id", "note")
-    rows = [("1", "has, comma"), ("2", 'quote "q"'), ("3", "")]
+    rows = [("1", "has; semicolon"), ("2", 'quote "q"'), ("3", "")]
     data = to_bytes(header, rows)
-    assert data == b'id,note\n1,"has, comma"\n2,"quote ""q"""\n3,\n'
+    assert data == b'id;note\n1;"has; semicolon"\n2;"quote ""q"""\n3;\n'
     assert read_csv_bytes(data) == (header, rows)
 
 
 def test_bom_crlf_and_blank_lines():
-    h, r = read_csv_bytes("﻿id,x\r\n1,2\r\n\r\n3,4\r\n".encode())
+    h, r = read_csv_bytes("﻿id;x\r\n1;2\r\n\r\n3;4\r\n".encode())
     assert h == ("id", "x") and r == [("1", "2"), ("3", "4")]
 
 
 @pytest.mark.parametrize("text,msg", [
-    ("a,b\n1\n", r"1 field\(s\), header has 2"),
-    ("a,b\n1,2,3\n", r"3 field\(s\)"),
-    ('a,b\n1,"x\ny"\n', "newline"),
-    ("a,a\n1,2\n", "duplicate column"),
-    ("a,\n1,2\n", "empty column name"),
+    ("a;b\n1\n", r"1 field\(s\), header has 2"),
+    ("a;b\n1;2;3\n", r"3 field\(s\)"),
+    ('a;b\n1;"x\ny"\n', "newline"),
+    ("a;a\n1;2\n", "duplicate column"),
+    ("a;\n1;2\n", "empty column name"),
 ])
 def test_invalid_input(text, msg):
     with pytest.raises(CsvFormatError, match=msg):
@@ -38,7 +38,7 @@ def test_invalid_input(text, msg):
 
 def test_error_has_line_number():
     with pytest.raises(CsvFormatError, match=r"<csv>:3:"):
-        rows_of("a,b\n1,2\n3\n")
+        rows_of("a;b\n1;2\n3\n")
 
 
 def test_invalid_utf8():
@@ -52,10 +52,10 @@ def test_empty_input():
 
 
 def test_line_helpers():
-    row = ("1", "a,b", "")
+    row = ("1", "a;b", "")
     assert parse_line(format_line(row), 3) == row
     with pytest.raises(CsvFormatError):
-        parse_line("1,2", 3)
+        parse_line("1;2", 3)
 
 
 def test_read_path(tmp_path):

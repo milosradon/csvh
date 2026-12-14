@@ -118,7 +118,7 @@ def test_pair_hunks_matches_merge_join_diff():
 
 def test_pair_hunks_rejects_header_change():
     with pytest.raises(SchemaError, match="column set changed"):
-        rows_diff_pair_hunks(S, [Hunk(1, ("age,id,name",), 1, ("age,id,nom",))])
+        rows_diff_pair_hunks(S, [Hunk(1, ("age;id;name",), 1, ("age;id;nom",))])
 
 
 def test_effective_changeset():

@@ -1,7 +1,7 @@
 """L0 csv i/o: the canonical csv dialect and per-row validation.
 
 Every csv csvh reads or writes goes through here. Rules:
-- UTF-8 (a leading BOM is accepted on input), ``,`` delimiter, ``"`` quoting
+- UTF-8 (a leading BOM is accepted on input), ``;`` delimiter, ``"`` quoting
   only where needed, ``\\n`` line endings.
 - A header row with unique, non-empty column names.
 - Every row has exactly as many fields as the header. Blank lines are skipped.

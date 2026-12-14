@@ -14,7 +14,7 @@ def test_parse_unified():
 
 def test_add(repo):
     assert git("log", "--format=%s", cwd=repo).stdout.strip() == "csvh: add table people"
-    assert git("show", "HEAD:data/people.csv").stdout == "age,id,name\n10,1,a\n20,2,b\n"
+    assert git("show", "HEAD:data/people.csv").stdout == "age;id;name\n10;1;a\n20;2;b\n"
     assert "/data/people.csv filter=csvh diff=csvh" in (repo / ".gitattributes").read_text()
     assert "out/" in (repo / ".csvh/.gitignore").read_text()
     reg = json.loads((repo / ".csvh/tables.json").read_text())
@@ -23,11 +23,11 @@ def test_add(repo):
     assert (repo / ".git/hooks/pre-commit").exists() and (repo / ".git/hooks/pre-push").exists()
     assert git("config", "filter.csvh.smudge").stdout.strip() == "cat"
     # the working file keeps the user's order
-    assert (repo / "data/people.csv").read_text() == "id,name,age\n2,b,20\n1,a,10\n"
+    assert (repo / "data/people.csv").read_text() == "id;name;age\n2;b;20\n1;a;10\n"
 
 
 def test_add_errors(repo, run):
-    (repo / "x.csv").write_text("a,b\n1,2\n1,3\n")
+    (repo / "x.csv").write_text("a;b\n1;2\n1;3\n")
     code, _, err = run("add", "x.csv", "--key", "a")
     assert code == 1 and "duplicate key" in err
     code, _, err = run("add", "data/people.csv", "--key", "id", "--name", "p2")
@@ -37,19 +37,19 @@ def test_add_errors(repo, run):
 
 
 def test_reorder_is_clean(repo, run):
-    (repo / "data/people.csv").write_text("name,age,id\nb,20,2\na,10,1\n")
+    (repo / "data/people.csv").write_text("name;age;id\nb;20;2\na;10;1\n")
     assert git("status", "--porcelain", cwd=repo).stdout == ""
     assert "people (data/people.csv): clean" in run("status")[1]
 
 
 def test_diff_views_and_git_diff(repo, run):
-    (repo / "data/people.csv").write_text("id,name,age\n1,a,11\n3,c,30\n")
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n3;c;30\n")
     out = run("diff")[1]
     assert out.splitlines() == ["~ id=1  age: 10 -> 11", "- id=2  age=20, name=b",
                                 "+ id=3  age=30, name=c"]
     assert run("diff", "--summary")[1] == "+1 -1 ~1\n"
     assert run("diff", "--format", "csv")[1] == \
-        "age,id,name,_op\n11,1,a,update\n,2,,delete\n30,3,c,insert\n"
+        "age;id;name;_op\n11;1;a;update\n;2;;delete\n30;3;c;insert\n"
     assert json.loads(run("diff", "--format", "json")[1])[0]["cells"] == \
         [{"column": "age", "old": "10", "new": "11"}]
     gd = git("diff", cwd=repo).stdout
@@ -59,7 +59,7 @@ def test_diff_views_and_git_diff(repo, run):
 
 
 def test_invalid_working_file_status_and_commit(repo, run):
-    (repo / "data/people.csv").write_text("id,name,age\n1,a,1\n1,b,2\n")
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;1\n1;b;2\n")
     assert git("status", "--porcelain", cwd=repo).returncode == 0    # status keeps working
     assert "invalid: duplicate key" in run("status")[1]
     p = git("commit", "-qam", "dup", cwd=repo, check=False)
@@ -68,12 +68,12 @@ def test_invalid_working_file_status_and_commit(repo, run):
 
 
 def test_log_show_trace_timeline(repo, run):
-    (repo / "data/people.csv").write_text("id,name,age\n1,a,11\n3,c,30\n")
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n3;c;30\n")
     git("commit", "-qam", "edit", cwd=repo)
     log = run("log", "--changes")[1].splitlines()
     assert "+1 -1 ~1" in log[0] and "edit" in log[0]
     assert log[1].strip() == "~ id=1  age: 10 -> 11"
-    assert run("show", "HEAD~1")[1] == "age,id,name\n10,1,a\n20,2,b\n"
+    assert run("show", "HEAD~1")[1] == "age;id;name\n10;1;a\n20;2;b\n"
     assert "age  id  name" in run("show", "--format", "table")[1]
     (repo / ".csvh/inbox").mkdir()
     (repo / ".csvh/inbox/keys.csv").write_text("id\n1\n")
@@ -82,7 +82,7 @@ def test_log_show_trace_timeline(repo, run):
     code, _, err = run("timeline", "-o", "tl.csv")
     assert code == 0 and "warning" not in err
     rows = (repo / ".csvh/out/tl.csv").read_text().splitlines()
-    assert rows[0] == "age,id,name,_valid_from,_valid_to,_from_commit,_to_commit,_delivery"
+    assert rows[0] == "age;id;name;_valid_from;_valid_to;_from_commit;_to_commit;_delivery"
     assert len(rows) == 1 + 4
     assert git("status", "--porcelain", cwd=repo).stdout == ""     # out/ and inbox/ ignored
 
@@ -99,7 +99,7 @@ def test_unignored_output_warns(repo, run):
 
 def test_compare(repo, run):
     git("switch", "-qc", "feat", cwd=repo)
-    (repo / "data/people.csv").write_text("id,name,age\n1,a,10\n2,b,20\n3,c,30\n")
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;10\n2;b;20\n3;c;30\n")
     git("commit", "-qam", "f1", cwd=repo)
     git("switch", "-q", "main", cwd=repo)
     out = run("compare", "main", "feat")[1]
@@ -119,7 +119,7 @@ def test_mv_and_rm(repo, run):
 
 
 def test_mv_refuses_uncommitted_changes(repo, run):
-    (repo / "data/people.csv").write_text("id,name,age\n1,a,99\n")
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;99\n")
     code, _, err = run("mv", "x.csv")
     assert code == 1 and "uncommitted changes" in err
 
@@ -137,7 +137,7 @@ def test_mv_rolls_back_when_commit_fails(repo, run):
 
 def test_check_and_pre_push(repo, run):
     assert run("check") == (0, "ok\n", "")
-    (repo / "data/people.csv").write_text("id,name,age\n9,z,1\n9,y,2\n")
+    (repo / "data/people.csv").write_text("id;name;age\n9;z;1\n9;y;2\n")
     git("-c", "filter.csvh.clean=cat", "commit", "-q", "--no-verify", "-am", "bad", cwd=repo)
     code, _, err = run("check")
     assert code == 1 and "duplicate key" in err

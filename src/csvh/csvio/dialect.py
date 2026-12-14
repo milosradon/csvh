@@ -13,7 +13,9 @@ from .errors import CsvFormatError
 
 Row = tuple[str, ...]
 
-_WRITE = dict(delimiter=",", quotechar='"', quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
+DELIMITER = ";"
+_WRITE = dict(delimiter=DELIMITER, quotechar='"', quoting=csv.QUOTE_MINIMAL,
+              lineterminator="\n")
 
 
 def _check_cells(cells: list[str], source: str, lineno: int) -> None:
@@ -37,7 +39,7 @@ def read_csv(stream: IO[str], source: str = "<csv>") -> tuple[Row, Iterator[Row]
     Validation errors are raised while iterating, with the line number.
     An empty input gives an empty header and no rows.
     """
-    reader = csv.reader(stream, strict=True)
+    reader = csv.reader(stream, delimiter=DELIMITER, strict=True)
     try:
         first = next(reader)
     except StopIteration:
@@ -127,7 +129,7 @@ def format_line(row: Iterable[str]) -> str:
 def parse_line(line: str, width: int | None = None, source: str = "<line>") -> Row:
     """Parse a single canonical line (as found in diff hunks) into a row."""
     try:
-        rows = list(csv.reader([line], strict=True))
+        rows = list(csv.reader([line], delimiter=DELIMITER, strict=True))
     except csv.Error as e:
         raise CsvFormatError(f"{source}: {e}: {line!r}") from None
     cells = rows[0] if rows else []
