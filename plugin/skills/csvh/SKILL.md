@@ -1,0 +1,156 @@
+---
+name: csvh
+description: Use csvh, the command line tool that keeps the history of csv tables in git and treats them as tables (rows matched by key, row and column order ignored). Use it whenever a repository has a .csvh/ folder or `filter=csvh` lines in .gitattributes, or the user mentions csvh, deliveries, change sets, or the history of a csv table. Covers setup, editing tracked tables, applying delivery files (insert/update/upsert/delete/apply/snapshot), the history views (log, show, diff, trace, timeline, compare, check), and merge conflicts.
+---
+
+# csvh
+
+csvh keeps csv tables in git and treats them as **tables**, not text:
+
+- Two versions are identical if they differ only in **row order** or
+  **column order**. Sorting the file is not a change.
+- Diffs, merges and history are about **rows and cells**, matched by the
+  table's **key**: `~ sku=B-200  price: 0.40 -> 0.42`.
+- Incoming files are applied as **deliveries**: exactly one commit each, with
+  a delivery record of what was delivered and where it came from.
+
+The history *is* git history. Branches, merges, push and pull are plain git.
+
+## Orient yourself first
+
+```
+csvh tables            # name, path, key, storage of every table
+csvh status            # per table: clean, modified +I -D ~U, or pending conflicts
+```
+
+Commands that act on one table take `-t/--table NAME`; it may be left out
+when the repository has only one table.
+
+If a command prints `warning: csvh drivers not installed in this clone`, run
+`csvh install` once (it registers the git filter, diff and merge drivers and
+the hooks in `.git/config`, which git never clones). Do this before
+committing or merging anything; without it git commits the table
+uncanonicalized and merges it line by line.
+
+If there is no `.git` but there is `.csvh/git`, the repository is
+**standalone**: run every git command as `csvh git <args>` instead of `git`.
+
+## File format
+
+- Separator `;`, encoding UTF-8, first line is the header.
+- Cell values must not contain newlines.
+- A table's name, key columns, column set and storage mode are **fixed**
+  when it is added. Adding, removing or renaming a column, or changing the
+  key, is an error. Tell the user rather than working around it.
+
+## Rules for agents
+
+1. **Dry-run every delivery first** (`--dry`) and read the output before
+   running it for real. Look especially for new rows (`+`) with empty cells:
+   a change set may omit columns, and for a new row the omitted cells become
+   empty.
+2. **Keep scratch files out of the work tree.** Put input files (delivery
+   files, key files for `trace`) in `.csvh/inbox/` and write views with
+   `-o NAME` (goes to `.csvh/out/NAME`). Both folders are gitignored. For
+   deliveries you can also pipe the change set: `--file -` reads stdin.
+   csvh warns `... may get committed` about files elsewhere in the work
+   tree.
+3. **Never hand-edit csvh's metadata**: `.csvh/tables.json`,
+   `.csvh/deliveries/`, `.gitattributes` lines with `filter=csvh`. Use the
+   commands (`add`, `rm`, `mv`, deliveries).
+4. **Read machine output, not text output.** Views take
+   `--format csv|json` (see each command's `--help`); parse those instead of
+   the aligned text. Pass `--no-pager` (a global option, before the command)
+   if output might be paged.
+5. **Verify before committing a hand edit**: `csvh diff` shows exactly which
+   rows and cells changed. Commit with plain git.
+6. **Never write conflict markers** into a table. Merge conflicts are decided
+   in `.csvh/conflicts/<table>.csv` and applied with `csvh resolve`.
+7. Prefer a delivery over a hand edit when the change comes from a file
+   someone sent: the delivery record keeps its provenance (`--label`).
+8. Run `csvh check` after anything unusual (merges, history surgery, commits
+   from clones without csvh). It should print `ok`.
+
+Errors go to stderr as `csvh: error: …`. Exit codes: 0 ok, 1 error, 2 usage,
+3 git failed, 4 a fixed table property (key, columns, name) is violated.
+
+## Two ways to change a table
+
+**Hand edit**, then commit with git:
+
+```
+# edit data/prices.csv (any row/column order is fine)
+csvh diff                               # ~ sku=B-200  price: 0.40 -> 0.42
+git commit -am "Bolt price correction"
+```
+
+**Delivery**, from a csv file. One command = one commit:
+
+```
+csvh upsert --file week10.csv --dry
+csvh upsert --file week10.csv --label supplier-x -m "Supplier X, week 10"
+```
+
+| Command | File holds | Precondition per row | Missing columns |
+|---|---|---|---|
+| `insert` (`append`) | key + any columns | key is new | empty |
+| `update` | key + any columns | key exists | keep their value |
+| `upsert` | key + any columns | none | kept (existing row) / empty (new row) |
+| `delete` | key columns (others ignored) | key exists | — |
+| `apply` | key + columns + `_op` column | per `_op` (`insert`, `update`, `upsert`, `delete`) | as above |
+| `snapshot` | exactly the table's columns | none; rows not in the file are deleted | not allowed |
+
+If any row fails its precondition, nothing is written. The row commands
+reject a file with an `_op` column; use `apply` for mixed operations.
+Deliveries are refused while a table has pending merge conflicts.
+
+Details, delivery records and options: [references/deliveries.md](references/deliveries.md).
+
+## Answering questions about the history
+
+| Question | Command |
+|---|---|
+| which commits changed the table, edit or delivery? | `csvh log [--changes]` |
+| what did the table look like then? | `csvh show REV`, `csvh show --at DATE` |
+| what changed between two states? | `csvh diff A B [--summary] [--format csv\|json]` |
+| what is uncommitted? | `csvh diff` (HEAD vs working file) |
+| how did particular rows evolve? | `csvh trace --file KEYS.csv` |
+| full history as data (row versions with validity spans) | `csvh timeline [-o FILE]` |
+| what exactly did a delivery contain? | `csvh delivery show ID_PREFIX` |
+| do two branches/clones hold the same history? | `csvh compare A B` |
+| is the committed history sound? | `csvh check [A..B]` |
+
+Output formats and how to read them: [references/history.md](references/history.md).
+
+## Branches, merges, conflicts
+
+Use plain git. The csvh merge driver merges by key, cell by cell, so changes
+to different cells of the same row combine cleanly. When both sides change
+the same cell, git reports a conflict, the table stays a valid csv, and the
+decisions go into `.csvh/conflicts/<table>.csv`:
+
+```
+sku;_kind;_column;_base;_ours;_theirs;_resolved
+A-100;cell;price;0.18;0.20;0.19;
+```
+
+Fill `_resolved` (`ours`, `theirs`, `base`, `=<literal>`; for
+`delete-modify`: `keep`, `delete`), then `csvh resolve` and
+`git commit --no-edit`. Don't decide a conflict on the user's behalf unless
+they told you which side wins.
+
+Details: [references/merging.md](references/merging.md).
+
+## Setting up a new table
+
+```
+csvh install                             # once per clone (inside a git repo)
+csvh add data/prices.csv --key sku -m "Track the price list"
+csvh add data/stock.csv --key site,sku   # composite key, comma separated
+```
+
+Outside any git repository: `csvh init` first (standalone mode), then
+`csvh add`. Choose the key with care: it can't be changed later, must be
+unique per row, and decides how rows are matched in diffs, deliveries and
+merges. `--keep-originals` also commits the original bytes of every delivered
+file. `csvh rm` stops tracking a table, `csvh mv NEWPATH` moves its file.
