@@ -413,21 +413,22 @@ CHF;Lock nut M8;0.25;F-600;insert
 
 ### trace: the story of particular rows
 
-`trace` reads a csv with key columns and lists every change to those rows.
-Keep the key file in the inbox too. A file anywhere else in the work tree
-would trigger csvh's warning that it "may get committed":
+`trace` lists every change to the rows you name. Name one with `--key`;
+repeat it for more rows:
 
 ```
-$ cat .csvh/inbox/keys.csv
-sku
-A-100
-
-$ csvh trace --file keys.csv
+$ csvh trace --key A-100
 6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
 88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
 b2991973c7  2026-03-16 08:00  ~ sku=A-100  price: 0.16 -> 0.17  (delivery 20260316T070000Z-b48600-supplier-x)
 81ba1b3005  2026-04-01 08:00  ~ sku=A-100  price: 0.17 -> 0.18  (delivery 20260401T060000Z-fe4019-supplier-x)
 ```
+
+For a composite key, give the values in key order like a csv line:
+`--key 'ZH;A-100'`. For many rows, put the keys in a csv with the key
+columns, keep it in the inbox (a file anywhere else in the work tree would
+trigger csvh's warning that it "may get committed"), and pass
+`--file keys.csv`, or pipe it with `--file -`.
 
 ### timeline: the whole history as one table
 
@@ -536,7 +537,7 @@ catches clones that never ran `csvh install` (see example 2).
 | history | `csvh log [--changes]` |
 | the table back then | `csvh show REV`, `csvh show --at DATE` |
 | what changed between two states | `csvh diff A B [--summary] [--format csv]` |
-| history of some rows | `csvh trace --file KEYS.csv` |
+| history of some rows | `csvh trace --key ID` or `--file KEYS.csv` |
 | history as data | `csvh timeline [-o FILE]` |
 | what did a delivery contain? | `csvh delivery show ID` |
 | is the history sound? | `csvh check` |

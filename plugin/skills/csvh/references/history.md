@@ -71,12 +71,14 @@ driver.
 
 ## trace
 
-The history of particular rows. The key file is a csv with the key columns.
-It must be a real file (stdin isn't supported); put it in `.csvh/inbox/`.
+The history of particular rows, named by `--key` (repeatable) or by a key
+file. For a composite key, give the values in key order as a csv line:
+`--key 'ZH;A-100'` (quote it for the shell). Many keys go in a csv with the
+key columns: `--file keys.csv` (kept in `.csvh/inbox/`), or `--file -` for
+stdin. `--key` and `--file` can be combined.
 
 ```
-$ printf 'sku\nA-100\n' > .csvh/inbox/keys.csv
-$ csvh trace --file keys.csv
+$ csvh trace --key A-100
 6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
 88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
 ```

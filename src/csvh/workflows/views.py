@@ -10,7 +10,7 @@ from pathlib import Path
 from .. import CsvhError, gitx
 from ..algebra import (Key, Row, RowChange, Summary, history_timeline, history_trace,
                        history_versions, rows_diff_summarize)
-from ..csvio import UTF8, decode, read_csv
+from ..csvio import UTF8, decode, parse_line, read_csv
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
                       diff, diff_blobs, read_blob, steps, table_history)
 
@@ -95,26 +95,41 @@ def diff_view(repo: Repo, name: str | None, revs: list[str]) -> tuple[TableSpec,
     return spec, list(diff(repo, spec.name, a, b))
 
 
-def read_keys(spec: TableSpec, file: Path, encoding: str = UTF8) -> tuple[set[Key], list[str]]:
-    """The keys listed in a csv file, and warnings about its encoding."""
-    try:
-        data = file.read_bytes()
-    except FileNotFoundError:
-        raise DomainError(f"file not found: {file}") from None
-    text, warnings = decode(data, str(file), encoding)
-    header, rows = read_csv(io.StringIO(text, newline=""), str(file))
+def read_keys(spec: TableSpec, data: bytes, source: str, encoding: str = UTF8
+              ) -> tuple[set[Key], list[str]]:
+    """The keys listed in a csv file's bytes, and warnings about its encoding."""
+    text, warnings = decode(data, source, encoding)
+    header, rows = read_csv(io.StringIO(text, newline=""), source)
     missing = [k for k in spec.key if k not in header]
     if missing:
-        raise DomainError(f"{file}: key column(s) missing: {', '.join(missing)}")
+        raise DomainError(f"{source}: key column(s) missing: {', '.join(missing)}")
     idx = [header.index(k) for k in spec.key]
     return {tuple(r[i] for i in idx) for r in rows}, warnings
 
 
-def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str],
+def parse_key(spec: TableSpec, value: str) -> Key:
+    """One ``--key`` value: the key columns' values in key order, as a line of csv."""
+    cells = parse_line(value, source="--key")
+    if len(cells) != len(spec.key):
+        raise DomainError(f"table {spec.name} has key {', '.join(spec.key)}; "
+                          f"--key {value!r} gives {len(cells)} value(s)"
+                          + (" (separate them with ';')" if len(spec.key) > 1 else ""))
+    return cells
+
+
+def trace_view(repo: Repo, name: str | None, revs: list[str], *,
+               keys_file: tuple[bytes, str] | None = None, key_values: list[str] = (),
                encoding: str = UTF8):
-    """(spec, events, warnings) for the rows whose keys are in ``keys_file``."""
+    """(spec, events, warnings) for the rows named by ``key_values`` and ``keys_file``.
+
+    ``keys_file`` is (bytes, source name) of a csv with the key columns.
+    """
     spec = repo.registry().select(name)
-    keys, warnings = read_keys(spec, keys_file, encoding)
+    if keys_file is None and not key_values:
+        raise DomainError("trace needs --key or --file")
+    keys, warnings = (read_keys(spec, *keys_file, encoding) if keys_file is not None
+                      else (set(), []))
+    keys |= {parse_key(spec, v) for v in key_values}
     states = table_history(repo, spec.name, revs)
     return (spec, list(history_trace(spec.schema, steps(repo, spec.schema, states), keys)),
             warnings)

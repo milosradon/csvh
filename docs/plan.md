@@ -142,7 +142,7 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 | commits | `csvh log -t T [A..B] [--changes]` | one line per commit that touched the table: delivery (with id and command) or hand edit, row counts. `--changes` also prints each commit's effective change set |
 | difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
 | delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
-| row history | `csvh trace -t T --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells |
+| row history | `csvh trace -t T --key VALUE… \| --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells. `--key` names one row and repeats; a composite key is given as its values in key order, written as a csv line (`--key 'ZH;A-100'`). `--file` is a csv with the key columns, `-` for stdin. Both can be combined |
 | timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension). With a range `A..B`, the row versions that exist at `A` start at `A` |
 | comparison | `csvh compare -t T A B` | how two histories relate (see 11) |
 
@@ -262,7 +262,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh log -t T [A..B] [--changes]` | commits: deliveries and hand edits, with row counts |
 | | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | difference between states; `git diff` shows the text form through the driver |
 | | `csvh delivery show <id>` | rebuild a delivered change set |
-| | `csvh trace -t T --file keys.csv [A..B] [--encoding ENC]` | history of the given rows |
+| | `csvh trace -t T [--key VALUE…] [--file keys.csv] [A..B] [--encoding ENC]` | history of the given rows |
 | | `csvh timeline -t T [A..B]` | whole history as one csv of row versions |
 | | `csvh compare -t T A B` | compare two histories, see below |
 | | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, delivery records replay correctly |

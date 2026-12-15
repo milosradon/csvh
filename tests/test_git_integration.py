@@ -87,6 +87,44 @@ def test_log_show_trace_timeline(repo, run):
     assert git("status", "--porcelain", cwd=repo).stdout == ""     # out/ and inbox/ ignored
 
 
+def test_trace_by_key(repo, run, monkeypatch):
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n3;c;30\n")
+    git("commit", "-qam", "edit", cwd=repo)
+    code, out, err = run("trace", "--key", "1")
+    assert code == 0, err
+    tr = out.splitlines()
+    assert len(tr) == 2 and "+ id=1" in tr[0] and "~ id=1  age: 10 -> 11" in tr[1]
+    assert len(run("trace", "--key", "1", "--key", "3")[1].splitlines()) == 3
+    assert len(run("trace", "--key", "1", "HEAD~1")[1].splitlines()) == 1  # with a revision
+    code, _, err = run("trace")
+    assert code == 1 and "needs --key or --file" in err
+    code, _, err = run("trace", "--key", "1;x")
+    assert code == 1 and "has key id; --key '1;x' gives 2 value(s)" in err
+    # keys from stdin, combined with --key
+    import io
+    import sys
+
+    class FakeStdin:
+        buffer = io.BytesIO(b"id\n3\n")
+    monkeypatch.setattr(sys, "stdin", FakeStdin)
+    out = run("trace", "--file", "-", "--key", "2")[1]
+    assert "id=3" in out and "id=2" in out and "id=1" not in out
+
+
+def test_trace_by_composite_key(tmp_path, run, monkeypatch):
+    d = tmp_path / "w"
+    d.mkdir()
+    git("init", "-q", "-b", "main", cwd=d)
+    (d / "stock.csv").write_text('site;sku;qty\nZH;A-100;5\nBE;A-100;7\nZH;"B;1";2\n')
+    monkeypatch.chdir(d)
+    assert run("add", "stock.csv", "--key", "site,sku")[0] == 0
+    out = run("trace", "--key", "ZH;A-100")[1]
+    assert "site=ZH" in out and "BE" not in out
+    assert "B;1" in run("trace", "--key", 'ZH;"B;1"')[1]              # quoted like csv
+    code, _, err = run("trace", "--key", "ZH")
+    assert code == 1 and "has key site, sku" in err and "separate them with ';'" in err
+
+
 def test_show_errors_exit_codes(repo, run):
     code, _, err = run("show", "nosuchrev")
     assert code == 3 and "unknown revision" in err

@@ -234,8 +234,14 @@ def cmd_diff(args) -> int:
 
 def cmd_trace(args) -> int:
     repo = _repo()
-    spec, events, warnings = wf.trace_view(repo, args.table, input_path(repo, args.file),
-                                           args.revs, encoding=args.encoding)
+    keys_file = None
+    if args.file == "-":
+        keys_file = (sys.stdin.buffer.read(), "stdin")
+    elif args.file:
+        path = input_path(repo, args.file)
+        keys_file = (path.read_bytes(), args.file)
+    spec, events, warnings = wf.trace_view(repo, args.table, args.revs, keys_file=keys_file,
+                                           key_values=args.key, encoding=args.encoding)
     for w in warnings:
         warn(w)
     with _sink(args, repo) as sink:
@@ -529,9 +535,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--summary", action="store_true", help="only counts: +inserted -deleted ~updated")
     out(s, ("text", "csv", "json"), "text")
 
-    s = cmd("trace", cmd_trace, "history of the rows whose keys are in a csv file")
+    s = cmd("trace", cmd_trace, "history of particular rows, given by --key or --file")
     table(s)
-    s.add_argument("--file", required=True, help="csv with the key columns")
+    s.add_argument("--key", action="append", default=[], metavar="VALUE",
+                   help="key of one row (repeatable); for a composite key the values in "
+                        "key order, separated by ';', e.g. --key 'ZH;A-100'")
+    s.add_argument("--file", help="csv with the key columns ('-' for stdin; a relative "
+                                  "path is also looked up in .csvh/inbox/)")
     encoding_option(s)
     s.add_argument("revs", nargs="*", metavar="REV")
     out(s, ("text", "csv", "json"), "text")

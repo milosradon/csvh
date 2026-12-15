@@ -158,7 +158,7 @@ Pitfalls per format, column and convention, and a checklist:
 | what did the table look like then? | `csvh show REV`, `csvh show --at DATE` |
 | what changed between two states? | `csvh diff A B [--summary] [--format csv\|json]` |
 | what is uncommitted? | `csvh diff` (HEAD vs working file) |
-| how did particular rows evolve? | `csvh trace --file KEYS.csv` |
+| how did particular rows evolve? | `csvh trace --key ID` (or `--file KEYS.csv`) |
 | full history as data (row versions with validity spans) | `csvh timeline [-o FILE]` |
 | what exactly did a delivery contain? | `csvh delivery show ID_PREFIX` |
 | do two branches/clones hold the same history? | `csvh compare A B` |

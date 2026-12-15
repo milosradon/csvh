@@ -78,7 +78,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | history | `csvh log [REV…] [--changes]` | commits that changed the table, with row counts |
 | | `csvh show [REV \| --at DATE]` | the table at a state |
 | | `csvh diff [A [B]] [--summary]` | row changes between states, or HEAD vs the working file |
-| | `csvh trace --file KEYS.csv` | the history of particular rows |
+| | `csvh trace --key ID` | the history of particular rows (`--key` repeats; `--file KEYS.csv` for many) |
 | | `csvh timeline` | the whole history as one table of row versions |
 | | `csvh compare A B` | compare two histories by content |
 | | `csvh check [A..B]` | validate the committed history |
