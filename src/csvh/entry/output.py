@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -89,16 +90,16 @@ def open_sink(repo: Repo | None, out: str | None, pager: bool, color: str) -> It
     env = dict(os.environ)
     env.setdefault("LESS", "FRX")
     env.setdefault("LV", "-c")
-    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env,
-                            encoding="utf-8", newline="")
+    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env)
     assert proc.stdin
+    stdin = io.TextIOWrapper(proc.stdin, encoding="utf-8", newline="")
     try:
-        yield Sink(proc.stdin, True, use_color)
+        yield Sink(stdin, True, use_color)
     except BrokenPipeError:
         pass
     finally:
         with contextlib.suppress(BrokenPipeError):
-            proc.stdin.close()
+            stdin.close()
         proc.wait()
 
 
