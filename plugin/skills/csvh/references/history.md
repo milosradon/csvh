@@ -1,0 +1,134 @@
+# History views
+
+All views print to stdout. `-o NAME` writes to `.csvh/out/NAME` (gitignored)
+instead; a path with a directory is written as given. Revisions are git
+revisions (`HEAD~3`, `main`, a commit id, `A..B` ranges where noted).
+
+Diff notation used throughout: `+` inserted row, `-` deleted row, `~` updated
+row, followed by the key, then the cells:
+
+```
+~ sku=B-200  price: 0.40 -> 0.42
++ sku=F-600  currency=CHF, name=Lock nut M8, price=0.25
+- sku=C-300  currency=CHF, name=Washer M8, price=0.05
+```
+
+`''` is an empty value. Counts are written `+I -D ~U`.
+
+## status
+
+```
+$ csvh status
+on branch main, edition 1
+prices (data/prices.csv): modified +0 -0 ~1
+```
+
+Other states: `clean`, and `[unresolved conflicts; run 'csvh resolve']`.
+
+## log
+
+Commits that changed the table, newest first, along the **first-parent**
+history (a merge commit shows what the merge brought in; commits that didn't
+change the table are left out). Each line says whether the commit was a
+delivery (with its record name) or an edit.
+
+```
+$ csvh log
+81ba1b3005  2026-04-01 08:00  +1 -0 ~1  Supplier X, full list April  (delivery 20260401T060000Z-fe4019-supplier-x)
+b4298d179d  2026-03-03 10:00  +0 -0 ~1  Bolt price correction  (edit)
+```
+
+`--changes` adds the row changes under each commit. `--format json` gives
+`commit`, `date`, `subject`, `delivery` (or null), `summary`
+(`inserted`/`deleted`/`updated`). Takes a revision range (default HEAD).
+
+## show
+
+The table at a state. Default csv in canonical form (columns sorted by
+name, rows by key).
+
+```
+csvh show                       # HEAD
+csvh show HEAD~3
+csvh show --at 2026-03-10       # last commit at or before the date
+csvh show --format table        # aligned, for reading
+csvh show --format json
+```
+
+## diff
+
+```
+csvh diff                       # HEAD vs the working file
+csvh diff A                     # A vs the working file
+csvh diff A B                   # between two commits
+csvh diff A B --summary         # +2 -2 ~1
+csvh diff A B --format csv      # change set with _op column (feed to csvh apply)
+csvh diff A B --format json     # [{op, key, old, new, cells:[{column, old, new}]}]
+```
+
+Plain `git diff` and `git log -p` also show row diffs, through csvh's diff
+driver.
+
+## trace
+
+The history of particular rows. The key file is a csv with the key columns.
+It must be a real file (stdin isn't supported); put it in `.csvh/inbox/`.
+
+```
+$ printf 'sku\nA-100\n' > .csvh/inbox/keys.csv
+$ csvh trace --file keys.csv
+6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
+88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
+```
+
+`--format csv|json`, optional revision range.
+
+## timeline
+
+The whole history as one table of **row versions**: the table's columns plus
+`_valid_from`, `_valid_to`, `_from_commit`, `_to_commit`, `_delivery`.
+
+- empty `_valid_to`: the version is still current;
+- empty `_delivery`: the version came from a hand edit.
+
+Best source for questions like "what was the price of A-100 on March 20?",
+or for loading the history into pandas/SQL:
+
+```
+csvh timeline -o timeline.csv            # -> .csvh/out/timeline.csv
+```
+
+A version is valid at time T if `_valid_from <= T` and (`_valid_to` is empty
+or `T < _valid_to`). Timestamps are ISO 8601 with offset.
+
+## delivery show
+
+Rebuilds a delivered change set from its record. See
+[deliveries.md](deliveries.md#delivery-records).
+
+## compare
+
+Lines up the first-parent histories of two revisions **by content**. Commit
+ids don't matter; equal table states count as the same state.
+
+```
+$ csvh compare main catalog-cleanup
+prices: main has 5 state(s), catalog-cleanup has 4
+common history: 3 state(s), last: c57232023b Merge branch 'catalog-cleanup'
+diverged: 2 later state(s) in main, 1 in catalog-cleanup
+```
+
+Or `the histories are identical in content`. Works across repositories after
+`git fetch <url> main:refs/remotes/other/main`. `--format json` available.
+
+## check
+
+```
+$ csvh check            # or: csvh check A..B
+ok
+```
+
+Validates committed history: tables canonical, recorded column set, unique
+keys, fixed properties unchanged, every delivery record replays to exactly
+the committed table. Belongs in CI; it catches commits from clones that
+never ran `csvh install`.

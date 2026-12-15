@@ -14,7 +14,7 @@ def resolve(repo: Repo, name: str | None = None, side: str | None = None) -> lis
     Without a name, every table with a conflict file is resolved. ``side``
     (``ours``/``theirs``) decides every conflict whose ``_resolved`` is empty.
     """
-    reg = repo.registry()
+    reg = repo.registry(write=True)
     if name is not None:
         specs = [reg.select(name)]
     else:

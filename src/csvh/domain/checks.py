@@ -8,6 +8,7 @@ from .. import CsvhError, gitx
 from ..algebra import Schema
 from ..store import canonical_bytes
 from .deliveries import DeliveryRef, verify
+from .errors import EditionError
 from .repo import DELIVERIES, Repo
 
 
@@ -41,6 +42,8 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
         where = e.commit[:10]
         try:
             reg = repo.registry_at(e.commit)
+        except EditionError:
+            raise                     # this csvh can't judge the commit: stop, exit code 5
         except CsvhError as err:
             problems.append(Problem(where, ".csvh/tables.json", str(err)))
             continue
@@ -89,7 +92,7 @@ def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
 def check_staged(repo: Repo) -> list[Problem]:
     """Check the staged version of every table (pre-commit)."""
     problems: list[Problem] = []
-    reg = repo.registry()
+    reg = repo.registry(write=True)
     head = gitx.rev_head(repo.git)
     if head:
         old = repo.registry_at(head)

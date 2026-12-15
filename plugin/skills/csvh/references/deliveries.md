@@ -1,0 +1,148 @@
+# Deliveries
+
+A **delivery** applies one incoming csv file to one table as exactly one
+commit. The commit holds the new table and a **delivery record**.
+
+Terms:
+
+- **change set**: a csv file of row changes (any subset of the columns, but
+  always the key columns).
+- **snapshot**: a csv file that is the whole new table.
+- **delivered change set**: what the file contained.
+- **effective change set**: what actually changed. A row delivered with the
+  values it already has is delivered but changes nothing, so `csvh log`
+  can show fewer changes than the file had rows.
+
+## Options shared by all delivery commands
+
+```
+csvh insert|append|update|upsert|delete|apply|snapshot
+    [-t TABLE] --file FILE [--dry [--summary]] [--label SOURCE] [-m MESSAGE]
+```
+
+- `--file F`: a path, `-` for stdin, or a bare name. A bare name that isn't
+  in the current directory is looked up in `.csvh/inbox/`. After a delivery
+  from the inbox, the file moves to `.csvh/inbox/applied/`.
+- `--dry`: check the file and print the effect; write nothing.
+  `--summary` prints only the counts `+I -D ~U`.
+- `--label`: the source (supplier, system, person). Stored in the record and
+  in the record's name.
+- `-m`: commit message. Without it, csvh writes one from the command, file
+  name and counts, e.g. `delete discontinued.csv: +0 -1 ~0`.
+
+## Workflow
+
+```
+$ cat .csvh/inbox/week10.csv
+sku;price
+A-100;0.16
+D-400;0.90
+
+$ csvh upsert --file week10.csv --dry
+~ sku=A-100  price: 0.15 -> 0.16
++ sku=D-400  currency='', name='', price=0.90
++1 -0 ~1  (dry run: nothing written)
+```
+
+`D-400` is new and the file has only its price, so `currency` and `name`
+would be empty (shown as `''`). Report that to the user instead of
+delivering. With full rows:
+
+```
+$ csvh upsert --file week10.csv --label supplier-x -m "Supplier X, week 10"
+delivered 20260309T070000Z-d1aa05-supplier-x to prices: +1 -0 ~1 (commit 88fc74024c)
+```
+
+Without a file on disk:
+
+```
+printf 'sku;price\nA-100;0.16\n' | csvh update --file - --label supplier-x
+```
+
+## The commands
+
+- `insert` (alias `append`; row order has no meaning): every key must be
+  new. Omitted columns are empty.
+- `update`: every key must exist. Only the file's columns change; the others
+  keep their values.
+- `upsert`: update existing keys, insert new ones.
+- `delete`: every key must exist. Only the key columns matter.
+- `apply`: the file has an extra `_op` column with `insert`, `update`,
+  `upsert` or `delete` per row. For a `delete` row, non-key cells can be
+  empty:
+
+  ```
+  sku;name;price;currency;_op
+  E-500;Spring washer M8;0.07;CHF;insert
+  A-100;Nut M8;0.17;CHF;update
+  D-400;;;;delete
+  ```
+
+- `snapshot`: the file must have exactly the table's columns. It replaces
+  the table: rows missing from the file are deleted. Always dry-run it; the
+  file itself doesn't say what it changes.
+
+Errors (nothing is written):
+
+```
+csvh: error: insert: key already exists (sku=A-100)
+csvh: error: stdin: unknown column(s): foo
+csvh: error: stdin: duplicate key (site=1, sku=A)
+csvh: error: column set differs from the table: missing column(s): name
+```
+
+The row commands reject a file with an `_op` column. Deliveries are refused
+while the table has pending merge conflicts.
+
+## Producing a change set from the history
+
+`csvh diff A B --format csv` prints a change set with an `_op` column, ready
+for `csvh apply` on another copy of the table:
+
+```
+$ csvh diff HEAD~1 HEAD --format csv
+currency;name;price;sku;_op
+CHF;Nut M8;0.18;A-100;update
+CHF;Lock nut M8;0.25;F-600;insert
+```
+
+## Delivery records
+
+Stored in `.csvh/deliveries/<table>/` and committed with the delivery.
+Name: `<UTC time>-<first 6 hex of the file's sha256>-<label>`.
+
+```
+{
+  "columns": ["currency", "name", "price", "sku"],
+  "command": "upsert",
+  "had_op_column": false,
+  "keys": "listed",
+  "op": "upsert",
+  "provenance": {
+    "delivered_at": "2026-03-09T07:00:00Z",
+    "filename": "week10.csv",
+    "label": "supplier-x",
+    "sha256": "d1aa05b1…"
+  }
+}
+```
+
+The record doesn't store values: the delivered keys are in a `.keys.csv`
+next to it, and the values come from the table at that commit. Together
+they rebuild the delivered change set exactly:
+
+```
+$ csvh delivery show 20260316          # a unique prefix of the name is enough
+currency;name;price;sku;_op
+CHF;Nut M8;0.17;A-100;update
+;;;D-400;delete
+CHF;Spring washer M8;0.07;E-500;insert
+```
+
+`delivery show` takes `--format csv|json|table` and `-o`. A snapshot's
+record keeps only provenance, because the delivered file is the resulting
+table. To keep the original bytes as well, the table must have been added
+with `--keep-originals` (files go to `.csvh/originals/`).
+
+Don't edit or delete records: `csvh check` replays every delivery on its
+parent commit and fails if the result differs from the committed table.

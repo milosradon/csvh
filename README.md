@@ -113,6 +113,20 @@ looked up in `.csvh/inbox/`.
 The full design is in [docs/plan.md](docs/plan.md). Sharded storage for very
 large tables is planned but not implemented yet.
 
+## For coding agents
+
+`plugin/` is a Claude Code plugin with a skill that teaches agents to use
+csvh: setup, deliveries, the history views and merge conflicts, plus rules
+like dry-running every delivery and keeping scratch files in `.csvh/inbox/`.
+Install it from this repository:
+
+```
+/plugin marketplace add <path or git url of this repository>
+/plugin install csvh@csvh
+```
+
+`tests/test_plugin.py` checks that every csvh command is covered by it.
+
 ## Development
 
 ```

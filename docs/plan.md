@@ -42,7 +42,7 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
 
 ```
 .csvh/
-  tables.json                         # name -> {path, key, storage, keep_originals}
+  tables.json                         # edition (see 13); name -> {path, key, storage, keep_originals}
   deliveries/<table>/<ts>-<hash>-<label>.json      # delivery records (see 5)
   deliveries/<table>/<ts>-<hash>-<label>.keys.csv  # key set, only for partial deliveries
   originals/<table>/...               # only if keep_originals
@@ -79,7 +79,7 @@ A later "rewrite history" feature can copy the history, change a constant, and r
 
 | Scope | Constant | Why it's fixed |
 |---|---|---|
-| repo | canonical format version (dialect, encoding, quoting, sort rule) | every blob depends on it |
+| repo | edition (canonical form and on-disk layout, see 13) | every blob depends on it; changed only by `csvh upgrade` |
 | repo | location of `.csvh/` (root of the work tree) | anchor for all paths |
 | table | name (identity in `tables.json`, delivery records, shard dirs) | referenced throughout history |
 | table | key columns | defines the canonical row order, matching, merge and change sets |
@@ -177,7 +177,7 @@ src/csvh/
 - **Imports only go downward.** `algebra` and `csvio` must not import `gitx`, and `store` and `gitx` are siblings above `algebra`, with `store` allowed to use `gitx`. `tests/test_layers.py` parses each module's imports with `ast` and fails if any import goes upward or sideways in a way that isn't allowed. There are no extra dependencies.
 - **Each subpackage exposes its public API in `__init__.py`.** Other layers import only from there, never from a subpackage's internal modules (the test checks this as well).
 - **Git filters start as one process per file** (`filter.csvh.clean = csvh filter-clean %f`). The driver code in `entry` stays a thin wrapper around a `domain` function that takes a path and an input stream and returns canonical bytes. Switching later to the long-running protocol (`filter.<name>.process`) then only changes `entry` and the config that `csvh install` writes.
-- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `ChangeSetError` (L1), `GitError` (L2g, carries git's stderr) and `ConstantViolation` (L3). Only `entry` turns them into messages and exit codes:
+- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `ChangeSetError` (L1), `GitError` (L2g, carries git's stderr), `ConstantViolation` and `EditionError` (L3). Only `entry` turns them into messages and exit codes:
 
   | Exit code | Meaning |
   |---|---|
@@ -186,6 +186,7 @@ src/csvh/
   | 2 | usage error (argparse) |
   | 3 | `GitError` |
   | 4 | `ConstantViolation` |
+  | 5 | `EditionError`: the repository or clone needs a different csvh (see 13) |
 
   Exceptions that aren't a `CsvhError` are bugs and show a traceback. Git drivers follow git's conventions: a failed clean filter makes git refuse the operation, and a merge driver signals a conflict with a non-zero exit, not an error.
 - **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → applying change sets in `algebra`, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
@@ -275,6 +276,47 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 - **`.csvh/out/`** (ignored): `-o NAME` with a bare name writes to `.csvh/out/NAME`. A path containing `/` is used as given.
 - **Warning:** when `--file` or `-o` points to a file inside the work tree that is neither ignored nor a registered table, csvh prints `warning: <path> is inside the work tree and not ignored; it may get committed` (checked with `git check-ignore`), and then continues.
 
+### 13. Editions: compatibility between csvh and the repositories it works on
+csvh will change in ways that older repositories, or older copies of csvh, can't follow. Every repository therefore states which **edition** of csvh's on-disk contract it uses, and every csvh states which editions it can read and write. A mismatch is a clear error, never silent damage.
+
+**What an edition covers.** Everything csvh writes into history and expects to read back:
+
+| Part | Examples of incompatible changes |
+|---|---|
+| canonical form | dialect, encoding, quoting, column or row sort rule |
+| `tables.json` | layout, meaning of a table option, a new option older csvh must not ignore |
+| `.csvh/` layout | where delivery records, originals, shards live |
+| sharded storage | shard naming, hash function |
+| conflict file | columns of `.csvh/conflicts/<table>.csv` |
+| delivery semantics | what `check` expects when it replays a record |
+
+**Where it is stored.** In `tables.json`, as `"edition": N`. It is tracked, so every commit states its own edition, and every command already reads it. It replaces the `"format"` key there and the `"format"` key of delivery records: there is one number for the whole contract. csvh has not been in use, so the count starts over at **edition 1** (today's layout), with no aliases for earlier development formats.
+
+**When to bump it.** Whenever an older csvh would read or write the repository wrongly. Never rely on older csvh ignoring something new: `TableSpec.from_json` ignores unknown options today, so a new option that matters is a new edition. Changes that older csvh handles correctly (a new command, a new view, a new output format) don't bump it.
+
+**What csvh supports.** Each release has two constants: `EDITION`, the edition it creates and upgrades to, and `READS`, the editions it can read. `csvh --version` prints both: `csvh 0.3.0 (edition 3, reads 1-3)`. csvh keeps reading every edition it ever wrote, so old history stays readable without rewriting it.
+- **Working state** (deliveries, `add`, `rm`, `mv`, the clean filter, the merge driver, `resolve`): needs the repository's current edition to be one csvh can write. A newer edition stops with `csvh: error: .csvh/tables.json is edition 4; this csvh reads up to edition 3: upgrade csvh` (exit code 5). An older one: csvh also writes the **previous** edition (`EDITION - 1`), so a team can update csvh on every machine first and upgrade the repository later. Anything older stops with `run 'csvh upgrade'`.
+- **History** (`show`, `diff`, `log`, `trace`, `timeline`, `compare`, `check`, `delivery show`): each commit is read under the edition its own `tables.json` states. A commit whose edition isn't in `READS` stops the view with the same error.
+- **Delivery records** have no version of their own: they are in the edition of the commit whose tree holds them. `csvh upgrade` converts the records in the tree along with everything else, and `check` replays a delivery on the commit that made it, so it always reads the record in that commit's edition.
+- The clean filter never fails (see 10). On an edition it can't write, it stages the file unchanged with the warning; the pre-commit hook then refuses the commit.
+
+**Upgrading a repository.** `csvh upgrade [--dry]` converts the current branch to `EDITION` in one commit: `tables.json`, every table blob and shard, the delivery records, and anything else the edition changes. Like a delivery it needs a clean tree and no pending conflicts, and `--dry` prints what would change. History before the commit stays in the old edition. Each branch is upgraded on its own.
+- **Diff across an upgrade commit:** if the edition changed the canonical bytes, git's line diff no longer pairs rows (see 4a), so for a pair of commits in different editions csvh diffs with the streaming merge-join, reading each side in its own edition. This is the one place where the no-fallback decision of 4a is reopened.
+- **Merging across editions is refused.** A merge between commits of different editions stops and asks to upgrade the other branch first. Three guards, because git calls a merge driver only when both sides changed a file:
+  1. `tables.json` gets a merge driver of its own (`merge=csvh-registry` in `.gitattributes`, registered by `csvh install`). It merges the table entries and refuses if the editions differ. `.gitattributes` itself is merged with git's `union` driver (one independent line per table), so branches that both add a table merge without conflicts.
+  2. The table merge driver reads the editions of `HEAD` and `MERGE_HEAD` (or `REBASE_HEAD`, `CHERRY_PICK_HEAD`) and refuses if they differ.
+  3. The pre-commit hook and `csvh check` verify every table blob against the edition of its own commit, which catches what slipped past 1 and 2.
+
+**Clones: the install level.** `csvh install` writes clone-local config that history doesn't carry: the drivers and the hooks. It records `csvh.install = <level>` in `.git/config` (starting at 1) and puts the level into the hook marker (`# installed by csvh, level 1`). The level is bumped when the driver command lines or the set of hooks change. The existing warning becomes `warning: csvh drivers outdated in this clone; run 'csvh install'` when the recorded level is lower than the running csvh's. A higher level is an error: the clone was set up by a newer csvh.
+
+**Rollout of a new edition:** 1. Install the new csvh everywhere, CI included. 2. Run `csvh upgrade` on each branch that is still in use, and push. 3. Merge as usual. CI that still runs an old csvh fails on the upgraded branch with the "upgrade csvh" error, which is the intended signal.
+
+**Visibility.** `csvh status` and `csvh tables --format json` show the repository's edition. `csvh check` reports the edition of each commit it checked when the range crosses an upgrade.
+
+**Tests.** A frozen fixture repository per edition (a tarball under `tests/fixtures/`, created once by the release that introduced the edition) on which every history view and `check` must keep working; tests that an edition newer than `EDITION` is refused by every command, driver and hook; and `upgrade` round trips: `show` before and after gives the same rows.
+
+**First step (edition 1, no upgrade yet):** replace the `format` key of `tables.json` by `"edition": 1` and drop the one in delivery records, add `EDITION`/`READS`, the version output, the "upgrade csvh" error with its exit code, the install level and its warning, the `tables.json` merge driver, and the fixture for edition 1. `csvh upgrade` and the cross-edition diff come with the first real edition change.
+
 ## Phases
 1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), the 3-way merge, and the layer test. Pure library, fully unit-tested.
 2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
@@ -291,5 +333,7 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 
 ## Open questions
 None at the moment.
+
+**Settled: editions (13).** A newer csvh also writes the previous edition, and it reads every edition it ever wrote. The count starts at edition 1, because csvh hasn't been in use: no compatibility with the development formats (`"format": 2` in `tables.json`, `"format": 1` in delivery records).
 
 **Settled: no migration from v1.** v1 was never released, so v2 doesn't read v1's bare `.csvh` repos. `csvh init` / `csvh add` stop with a clear error if `.csvh/HEAD` exists (a v1 repo); the fix is to remove it and add the tables again.

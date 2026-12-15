@@ -7,9 +7,9 @@ import re
 from dataclasses import dataclass
 
 from ..algebra import Schema
+from .editions import EDITION, require_readable, require_writable
 from .errors import ConstantViolation, DomainError
 
-FORMAT = 2     # canonical format version: 1 = comma-separated, 2 = semicolon-separated
 STORAGES = ("file", "sharded")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _BAD_PATH = re.compile(r'[\s*?\[\]\\!#"]')
@@ -64,24 +64,42 @@ class TableSpec:
 
 
 class Registry:
-    def __init__(self, tables: dict[str, TableSpec] | None = None):
+    """The tables of one commit (or the work tree), and the edition they are in.
+
+    A registry without a ``tables.json`` is empty and in the current edition.
+    """
+
+    def __init__(self, tables: dict[str, TableSpec] | None = None, edition: int = EDITION,
+                 source: str = "tables.json"):
         self.tables: dict[str, TableSpec] = dict(tables or {})
+        self.edition = edition
+        self.source = source
 
     @classmethod
     def from_bytes(cls, data: bytes | None, source: str = "tables.json") -> "Registry":
         if not data:
-            return cls()
+            return cls(source=source)
         try:
             d = json.loads(data)
-            if d.get("format") != FORMAT:
-                raise DomainError(f"{source}: unsupported format {d.get('format')!r}")
-            return cls({n: TableSpec.from_json(n, t) for n, t in d["tables"].items()})
-        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            if not isinstance(d, dict):
+                raise TypeError("not a json object")
+        except (ValueError, TypeError) as e:
             raise DomainError(f"{source}: invalid table registry ({e})") from None
+        edition = require_readable(d.get("edition"), source)
+        try:
+            tables = {n: TableSpec.from_json(n, t) for n, t in d["tables"].items()}
+        except (KeyError, TypeError, AttributeError) as e:
+            raise DomainError(f"{source}: invalid table registry ({e})") from None
+        return cls(tables, edition, source)
 
     def to_bytes(self) -> bytes:
-        d = {"format": FORMAT, "tables": {n: self.tables[n].to_json() for n in sorted(self.tables)}}
+        d = {"edition": self.edition,
+             "tables": {n: self.tables[n].to_json() for n in sorted(self.tables)}}
         return (json.dumps(d, indent=2, sort_keys=True) + "\n").encode()
+
+    def require_writable(self) -> None:
+        """Stop unless this csvh may change a repository in this registry's edition."""
+        require_writable(self.edition, self.source)
 
     def __bool__(self) -> bool:
         return bool(self.tables)
@@ -122,3 +140,39 @@ class Registry:
 
     def remove(self, name: str) -> TableSpec:
         return self.tables.pop(self.select(name).name)
+
+
+def merge_registries(base: Registry, ours: Registry, theirs: Registry
+                     ) -> tuple[Registry, list[str]]:
+    """3-way merge of two registries, table by table.
+
+    Returns the merged registry (in our edition) and the conflicts, one message
+    per table that both sides changed differently. Registries of different
+    editions are not merged: upgrade the other branch first.
+    """
+    if ours.edition != theirs.edition:
+        raise DomainError(f"cannot merge across editions: ours is edition {ours.edition}, "
+                          f"theirs is edition {theirs.edition}; run 'csvh upgrade' on the "
+                          "branch with the older edition, then merge again")
+    merged: dict[str, TableSpec] = {}
+    conflicts = []
+    for name in sorted(set(base.tables) | set(ours.tables) | set(theirs.tables)):
+        b, o, t = base.tables.get(name), ours.tables.get(name), theirs.tables.get(name)
+        if o == t or t == b:
+            pick = o
+        elif o == b:
+            pick = t
+        else:
+            def what(s):
+                return "removed" if s is None else json.dumps(s.to_json(), sort_keys=True)
+            conflicts.append(f"table {name}: ours {what(o)}, theirs {what(t)}")
+            pick = o
+        if pick is not None:
+            merged[name] = pick
+    paths = {}
+    for spec in merged.values():
+        if spec.path in paths:
+            conflicts.append(f"tables {paths[spec.path]} and {spec.name} "
+                             f"both use {spec.path}")
+        paths[spec.path] = spec.name
+    return Registry(merged, ours.edition, ours.source), conflicts
