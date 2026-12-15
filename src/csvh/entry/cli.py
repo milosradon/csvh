@@ -134,8 +134,7 @@ def cmd_deliver(args) -> int:
     else:
         path = input_path(repo, args.file)
         data, filename = path.read_bytes(), args.file
-        in_inbox = path.resolve().parent == (repo.csvh_dir / "inbox").resolve()
-        inbox = path if in_inbox else None
+        inbox = path if repo.inbox_rel(path) is not None else None
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,
@@ -495,7 +494,7 @@ def build_parser() -> argparse.ArgumentParser:
         s = cmd(name, cmd_deliver, help_)
         table(s)
         s.add_argument("--file", required=True,
-                       help="csv file ('-' for stdin; a bare name is also looked up in .csvh/inbox/)")
+                       help="csv file ('-' for stdin; a relative path is also looked up in .csvh/inbox/)")
         s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
         s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
         s.add_argument("--label", default="", help="label for the delivery record")

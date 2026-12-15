@@ -45,10 +45,9 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
     finally:
         if tmp is not None and tmp.exists():
             tmp.unlink()
-    if inbox_file is not None:
-        applied = inbox_file.parent / "applied"
-        applied.mkdir(exist_ok=True)
-        inbox_file.replace(applied / inbox_file.name)
+    rel = repo.inbox_rel(inbox_file) if inbox_file is not None else None
+    if rel is not None:
+        inbox_file.replace(repo.applied_target(rel))  # type: ignore[union-attr]
     return p, commit
 
 

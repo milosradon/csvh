@@ -20,9 +20,11 @@ csvh insert|append|update|upsert|delete|apply|snapshot
     [-t TABLE] --file FILE [--dry [--summary]] [--label SOURCE] [-m MESSAGE]
 ```
 
-- `--file F`: a path, `-` for stdin, or a bare name. A bare name that isn't
-  in the current directory is looked up in `.csvh/inbox/`. After a delivery
-  from the inbox, the file moves to `.csvh/inbox/applied/`.
+- `--file F`: a path or `-` for stdin. A relative path that isn't found
+  from the current directory is looked up in `.csvh/inbox/`, which may have
+  subfolders (`--file supplier/x.csv`). After a delivery from the inbox, the
+  file moves to `.csvh/inbox/applied/` under the same relative path, never
+  overwriting an earlier one.
 - `--dry`: check the file and print the effect; write nothing.
   `--summary` prints only the counts `+I -D ~U`.
 - `--label`: the source (supplier, system, person). Stored in the record and

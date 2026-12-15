@@ -49,15 +49,21 @@ def output_path(repo: Repo | None, name: str) -> Path:
 
 
 def input_path(repo: Repo | None, name: str) -> Path:
-    """``--file NAME``: as given, else a bare name is looked up in .csvh/inbox/."""
+    """``--file NAME``: as given, else a relative NAME is looked up in .csvh/inbox/.
+
+    ``supplier/x.csv`` finds ``.csvh/inbox/supplier/x.csv``; nothing outside
+    the inbox is found that way.
+    """
     p = Path(name)
     if p.exists():
         warn_if_unignored(repo, p)
         return p
-    if "/" not in name and repo is not None and (repo.csvh_dir / "inbox" / name).exists():
-        return repo.csvh_dir / "inbox" / name
+    if repo is not None and not p.is_absolute():
+        q = repo.inbox / p
+        if q.is_file() and repo.inbox_rel(q) is not None:
+            return q
     raise DomainError(f"no such file: {name}"
-                      + (" (also not in .csvh/inbox/)" if "/" not in name else ""))
+                      + (" (also not in .csvh/inbox/)" if not p.is_absolute() else ""))
 
 
 class Sink:

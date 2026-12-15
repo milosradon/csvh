@@ -129,12 +129,7 @@ def _check_new_table(file: Path, path: str, key: list[str]) -> tuple[Schema, int
 
 def _keep_original(repo: Repo, working: Path) -> Path:
     """Move a converted table's original bytes to .csvh/inbox/applied/ (ignored)."""
-    applied = repo.csvh_dir / "inbox" / "applied"
-    applied.mkdir(parents=True, exist_ok=True)
-    target, n = applied / working.name, 2
-    while target.exists():
-        target = applied / f"{working.stem}-{n}{working.suffix}"
-        n += 1
+    target = repo.applied_target(working.name)
     working.replace(target)
     return target
 

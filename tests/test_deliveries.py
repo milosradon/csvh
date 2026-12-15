@@ -178,6 +178,27 @@ def test_inbox_file_given_by_relative_path_is_moved(repo, run):
     assert not (inbox / "drop.csv").exists() and (inbox / "applied/drop.csv").exists()
 
 
+def test_inbox_subfolders(repo, run):
+    sup = repo / ".csvh/inbox/supplier"
+    sup.mkdir(parents=True)
+    (sup / "drop.csv").write_text("id;age\n1;12\n")
+    assert run("upsert", "--file", "supplier/drop.csv")[0] == 0      # looked up in the inbox
+    applied = repo / ".csvh/inbox/applied/supplier"
+    assert not (sup / "drop.csv").exists() and (applied / "drop.csv").exists()
+    # the full path works too, and an applied file is never overwritten
+    (sup / "drop.csv").write_text("id;age\n1;13\n")
+    assert run("upsert", "--file", ".csvh/inbox/supplier/drop.csv")[0] == 0
+    assert (applied / "drop.csv").read_text() == "id;age\n1;12\n"
+    assert (applied / "drop-2.csv").read_text() == "id;age\n1;13\n"
+    # a file in applied/ is delivered where it is, not moved again
+    assert run("upsert", "--file", ".csvh/inbox/applied/supplier/drop.csv")[0] == 0
+    assert (applied / "drop.csv").exists() and not (applied / "applied").exists()
+    # lookups don't leave the inbox
+    (repo / ".csvh/secret.csv").write_text("id;age\n1;1\n")
+    code, _, err = run("upsert", "--file", "../secret.csv")
+    assert code == 1 and "no such file" in err
+
+
 def test_table_with_op_column_takes_row_commands(tmp_path, run, monkeypatch):
     d = tmp_path / "w"
     d.mkdir()

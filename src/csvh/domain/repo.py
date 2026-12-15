@@ -127,6 +127,32 @@ class Repo:
         except ValueError:
             raise DomainError(f"{path} is outside the work tree {self.root}") from None
 
+    @property
+    def inbox(self) -> Path:
+        return self.csvh_dir / "inbox"
+
+    def inbox_rel(self, path: Path | str) -> str | None:
+        """Posix path of a file below .csvh/inbox/, outside applied/; else None."""
+        try:
+            rel = Path(path).resolve().relative_to(self.inbox.resolve())
+        except ValueError:
+            return None
+        return None if rel.parts[:1] == ("applied",) else rel.as_posix()
+
+    def applied_target(self, rel: str) -> Path:
+        """A free path for an inbox file once applied: .csvh/inbox/applied/<rel>.
+
+        An existing file of that name is never overwritten: ``x.csv`` becomes
+        ``x-2.csv``, ``x-3.csv``, ...
+        """
+        target = self.inbox / "applied" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stem, suffix, n = target.stem, target.suffix, 2
+        while target.exists():
+            target = target.with_name(f"{stem}-{n}{suffix}")
+            n += 1
+        return target
+
     def conflict_file(self, name: str) -> Path:
         return self.csvh_dir / "conflicts" / f"{name}.csv"
 
