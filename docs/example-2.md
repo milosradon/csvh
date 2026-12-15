@@ -326,8 +326,9 @@ $ csvh log
 
 `csvh git` passes any git command through: `branch`, `switch`, `merge`,
 `push`, `pull`… so branches, merges and conflicts work just as in sections
-1–4. `csvh init` refuses to run inside an existing git work tree. There,
-`csvh install` and `csvh add` are the way to go.
+1–4. Inside an existing git work tree, `csvh init` creates no git data of its
+own: it prepares `.csvh/` and the inbox `.csvh/inbox/`, and installs the
+drivers.
 
 ---
 

@@ -91,8 +91,8 @@ them line by line, and `csvh check` (in CI) will reject those commits.
 ## Standalone repositories
 
 For tables outside any git repository, `csvh init` creates a repository whose
-git data lives in `.csvh/git`. `csvh init` refuses to run inside an existing
-git work tree (use `csvh install` + `csvh add` there). Everything works the
+git data lives in `.csvh/git`. Inside an existing git work tree, `csvh init`
+creates no git data; it only prepares `.csvh/` and its inbox. Everything works the
 same, except that git commands go through `csvh git`:
 
 ```

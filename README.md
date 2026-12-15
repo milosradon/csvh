@@ -65,7 +65,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | Group | Command | Purpose |
 |---|---|---|
 | setup | `csvh install` | once per clone: filter, diff and merge drivers, pre-commit and pre-push hooks |
-| | `csvh init` | create a standalone repository (outside any git repository) |
+| | `csvh init` | set up csvh: in a git repository prepare `.csvh/` and its inbox; elsewhere create a standalone repository |
 | | `csvh git <args>` | run git on the standalone repository |
 | tables | `csvh add FILE --key COLS` | start tracking a csv file as a table |
 | | `csvh rm`, `csvh mv NEWPATH` | stop tracking a table, move its file |

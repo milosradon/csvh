@@ -32,7 +32,7 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
   - a **merge driver** merges by key: a 3-way merge per key and column, with conflicts reported per cell.
 - `.gitattributes` is versioned. The driver definitions belong in `.git/config`, so every clone runs `csvh install` once.
 - **Branching, log, push and clone are plain git.** csvh does not wrap them, apart from table-aware views such as `csvh log -t T` (see 11).
-- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically. Plain `git` doesn't find this repository, so **`csvh git <args>`** runs git on it (commit, branch, switch, log, push, …); it works in both modes. `csvh init` refuses to run inside a git work tree, and commands find the closest repository above the current directory: a standalone root (`.csvh/git`) or a git work tree, whichever comes first.
+- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically. Plain `git` doesn't find this repository, so **`csvh git <args>`** runs git on it (commit, branch, switch, log, push, …); it works in both modes. Inside a git work tree, `csvh init` creates no git dir: it prepares `.csvh/` at the top level (`.csvh/.gitignore` and `.csvh/inbox/`, committed with the first `csvh add`) and runs `csvh install`, so incoming files have their ignored place before the first table exists. Running it again only adds what is missing. Commands find the closest repository above the current directory: a standalone root (`.csvh/git`) or a git work tree, whichever comes first.
 
 ### 2. `.csvh/` is a tracked directory of metadata
 - **Location.** There is one `.csvh/` per repository, at the root of the work tree: the outer repo's top level, or the directory where `csvh init` ran in standalone mode. csvh finds it by walking up from the current directory.
@@ -245,7 +245,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 
 | Group | Command | Purpose |
 |---|---|---|
-| setup | `csvh init` | standalone only: create `.csvh/` with its own git repo in `.csvh/git` |
+| setup | `csvh init` | set up csvh and `install`: in a git work tree prepare `.csvh/` (ignore file, inbox); elsewhere create a standalone repository with its git dir in `.csvh/git` |
 | | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
 | | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
 | tables | `csvh add <file> --key … [--storage file\|sharded] [--encoding ENC]` | start tracking a table; `--encoding` converts the working file to UTF-8 (see 5b) |

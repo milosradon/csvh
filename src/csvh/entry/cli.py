@@ -461,7 +461,8 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("-o", "--output", metavar="FILE",
                        help="write to FILE (a bare name goes to .csvh/out/)")
 
-    s = cmd("init", cmd_init, "create a standalone csvh repository (outside any git repository)")
+    s = cmd("init", cmd_init, "set up csvh: inside a git repository prepare .csvh/, "
+                                  "elsewhere create a standalone repository")
     s.add_argument("dir", nargs="?", default=".")
 
     s = cmd("git", cmd_git, "run git on csvh's repository (for standalone repositories)")

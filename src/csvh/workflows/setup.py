@@ -52,10 +52,20 @@ def install(repo: Repo, command: list[str]) -> list[str]:
 
 
 def init(root: Path, command: list[str]) -> tuple[Repo, list[str]]:
-    """Create a standalone repository (no surrounding git repository)."""
-    repo = Repo.init_standalone(root)
-    msgs = [f"initialized a standalone csvh repository in {repo.root} "
-            f"(git dir: .csvh/git; use 'csvh git ...' for git commands)"]
+    """Set up csvh in root, then install the drivers and hooks.
+
+    Inside a git work tree: prepare .csvh/ (ignore file, inbox) at its top,
+    committing nothing. Elsewhere: create a standalone repository.
+    """
+    root = Path(root)
+    if root.exists() and gitx.repo_toplevel(root.resolve()) is not None:
+        repo = Repo.init_in_git(root)
+        msgs = [f"prepared {repo.csvh_dir} (put incoming files into .csvh/inbox/); "
+                "it is committed with the first 'csvh add'"]
+    else:
+        repo = Repo.init_standalone(root)
+        msgs = [f"initialized a standalone csvh repository in {repo.root} "
+                f"(git dir: .csvh/git; use 'csvh git ...' for git commands)"]
     return repo, msgs + install(repo, command)
 
 

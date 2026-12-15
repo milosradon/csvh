@@ -98,7 +98,7 @@ def test_identical_copy_is_logged(repo, run):
 
 def test_inbox_and_stdin(repo, run, monkeypatch):
     inbox = repo / ".csvh/inbox"
-    inbox.mkdir()
+    inbox.mkdir(exist_ok=True)
     (inbox / "drop.csv").write_text("id;age\n1;12\n")
     assert run("upsert", "--file", "drop.csv")[0] == 0
     assert not (inbox / "drop.csv").exists() and (inbox / "applied/drop.csv").exists()
@@ -172,7 +172,7 @@ def test_mixed_apply_covering_every_key_keeps_its_operations(repo, run):
 
 def test_inbox_file_given_by_relative_path_is_moved(repo, run):
     inbox = repo / ".csvh/inbox"
-    inbox.mkdir()
+    inbox.mkdir(exist_ok=True)
     (inbox / "drop.csv").write_text("id;age\n1;12\n")
     assert run("upsert", "--file", ".csvh/inbox/drop.csv")[0] == 0
     assert not (inbox / "drop.csv").exists() and (inbox / "applied/drop.csv").exists()

@@ -193,8 +193,9 @@ csvh add data/prices.csv --key sku -m "Track the price list"
 csvh add data/stock.csv --key site,sku   # composite key, comma separated
 ```
 
-Outside any git repository: `csvh init` first (standalone mode), then
-`csvh add`. Choose the key with care: it can't be changed later, must be
+`csvh init` sets up a repository before its first table: inside git it
+creates `.csvh/` with the ignored `.csvh/inbox/` and runs `csvh install`;
+outside any git repository it creates a standalone one. Then `csvh add`. Choose the key with care: it can't be changed later, must be
 unique per row, and decides how rows are matched in diffs, deliveries and
 merges. `--keep-originals` also commits the original bytes of every delivered
 file. `csvh rm` stops tracking a table, `csvh mv NEWPATH` moves its file.
