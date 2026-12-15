@@ -23,7 +23,7 @@ class TableState:
     commit: str
     date: str
     subject: str
-    blob: str                  # content id after the commit
+    blob: str | None           # content id after the commit (None: the file was removed)
     parent_blob: str | None    # content id before (None: table didn't exist)
     path: str
     delivery: str = ""         # delivery record name (phase 4)
@@ -54,16 +54,24 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
     delivered = deliveries_by_commit(repo, name, revs)
     out: list[TableState] = []
     prev: str | None = None
+    prev_path = ""
     if entries and entries[0].parents:
         prev = repo.content_id(name, entries[0].parents[0])
+        prev_spec = repo.spec_at(name, entries[0].parents[0])
+        prev_path = prev_spec.path if prev_spec else ""
     for e in entries:
         spec = repo.spec_at(name, e.commit)
         blob = repo.objects.object_id(f"{e.commit}:{spec.path}") if spec else None
+        if blob is None:
+            if prev is not None:   # the file was removed: its rows end here
+                out.append(TableState(e.commit, e.date, e.subject, None, prev, prev_path))
         # a delivery is an event even when it changed nothing (an identical full copy)
-        if blob is not None and (blob != prev or e.commit in delivered):
+        elif blob != prev or e.commit in delivered:
             out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path,
                                   delivered.get(e.commit, "")))
         prev = blob
+        if spec is not None:
+            prev_path = spec.path
     return out
 
 
@@ -108,7 +116,18 @@ def diff(repo: Repo, name: str, a: str | None, b: str | None) -> list[RowChange]
     return rows_diff(schema, state(a), state(b))
 
 
-def steps(repo: Repo, schema: Schema, states: list[TableState]):
-    """(Step, changes) for each state, for trace and timeline."""
+def steps(repo: Repo, schema: Schema, states: list[TableState], from_start: bool = False):
+    """(Step, changes) for each state, for trace and timeline.
+
+    With ``from_start``, a range that begins after the table existed starts
+    with a step at the commit before its first state, inserting the rows the
+    table had there: the row versions open at the start of the range begin
+    at that commit (row versions need a start; a trace doesn't).
+    """
+    if from_start and states and states[0].parent_blob is not None:
+        first = states[0]
+        start = gitx.git_log(repo.git, "-1", f"{first.commit}^")[0]
+        yield (Step(start.commit, start.date),
+               diff_blobs(repo, schema, None, first.parent_blob, first.path))
     for s in states:
         yield s.step(), diff_blobs(repo, schema, s.parent_blob, s.blob, s.path)

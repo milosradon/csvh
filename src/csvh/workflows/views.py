@@ -113,7 +113,7 @@ def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str]):
 def timeline_view(repo: Repo, name: str | None, revs: list[str]):
     spec = repo.registry().select(name)
     states = table_history(repo, spec.name, revs)
-    versions = history_versions(spec.schema, steps(repo, spec.schema, states))
+    versions = history_versions(spec.schema, steps(repo, spec.schema, states, from_start=True))
     header, rows = history_timeline(spec.schema, versions)
     return spec, header, rows
 

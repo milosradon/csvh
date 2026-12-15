@@ -71,3 +71,14 @@ def test_merge3_conflicts():
     header, rows = rows_merge_conflict_table(S, conflicts)
     assert header == ("id", "_kind", "_column", "_base", "_ours", "_theirs", "_resolved")
     assert next(iter(rows)) == ("1", "cell", "name", "a", "X", "Y", "")
+
+
+def test_versions_refuse_an_inconsistent_history():
+    from csvh.algebra import INSERT, RowChange
+    upd = [(Step("c1", "2026-01-01"), [RowChange("update", ("1",), ("1", "a"), ("1", "b"))])]
+    with pytest.raises(SchemaError, match="has no row"):
+        list(history_versions(S, upd))
+    twice = [(Step(f"c{i}", f"2026-01-0{i}"), [RowChange(INSERT, ("1",), None, ("1", "a"))])
+             for i in (1, 2)]
+    with pytest.raises(SchemaError, match="already has a row"):
+        list(history_versions(S, twice))

@@ -155,3 +155,42 @@ def test_keep_originals(tmp_path, run, monkeypatch):
     orig = next((work / ".csvh/originals/t").glob("*.csv"))
     assert orig.read_bytes() == raw.encode()
     assert run("check")[0] == 0
+
+
+def test_mixed_apply_covering_every_key_keeps_its_operations(repo, run):
+    # every key of the result is in the change set, but the operations differ
+    write(repo, "s.csv", "id;name;age\n1;a;10\n")
+    run("snapshot", "--file", "s.csv")
+    write(repo, "mix.csv", "id;name;_op\n1;z;update\n2;y;insert\n")
+    assert run("apply", "--file", "mix.csv")[0] == 0
+    [name] = [p.stem for p in (repo / ".csvh/deliveries/people").glob("*.json")
+              if json.loads(p.read_text())["command"] == "apply"]
+    out = run("delivery", "show", name)[1]
+    assert out == "id;name;_op\n1;z;update\n2;y;insert\n"
+    assert run("check")[0] == 0
+
+
+def test_inbox_file_given_by_relative_path_is_moved(repo, run):
+    inbox = repo / ".csvh/inbox"
+    inbox.mkdir()
+    (inbox / "drop.csv").write_text("id;age\n1;12\n")
+    assert run("upsert", "--file", ".csvh/inbox/drop.csv")[0] == 0
+    assert not (inbox / "drop.csv").exists() and (inbox / "applied/drop.csv").exists()
+
+
+def test_table_with_op_column_takes_row_commands(tmp_path, run, monkeypatch):
+    d = tmp_path / "w"
+    d.mkdir()
+    git("init", "-q", "-b", "main", cwd=d)
+    (d / "t.csv").write_text("id;_op;x\n1;a;p\n")
+    monkeypatch.chdir(d)
+    assert run("add", "t.csv", "--key", "id")[0] == 0
+    write(d, "u.csv", "id;_op;x\n1;b;q\n2;c;r\n")
+    code, _, err = run("upsert", "--file", "u.csv")
+    assert code == 0, err
+    assert git("show", "HEAD:t.csv", cwd=d).stdout == "_op;id;x\nb;1;q\nc;2;r\n"
+    name = next((d / ".csvh/deliveries/t").glob("*.json")).stem
+    assert run("delivery", "show", name)[1] == "_op;id;x\nb;1;q\nc;2;r\n"
+    assert run("check")[0] == 0
+    code, _, err = run("apply", "--file", "u.csv")
+    assert code == 1 and "use insert, update, upsert or delete" in err

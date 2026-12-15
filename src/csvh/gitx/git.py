@@ -299,8 +299,13 @@ def index_blob_id(repo: GitRepo, path: str) -> str | None:
 
 def hist_added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = True
                 ) -> dict[str, list[str]]:
-    """Files under ``path`` added by each commit of the range: {commit: [paths]}."""
-    args = ["log", "--diff-filter=A", "--name-only", "--format=%x00%H", "--no-renames"]
+    """Files under ``path`` added by each commit of the range: {commit: [paths]}.
+
+    Merge commits are left out: git would list what the merged branch added
+    under the merge, though the merge didn't add it.
+    """
+    args = ["log", "--diff-filter=A", "--name-only", "--format=%x00%H", "--no-renames",
+            "--no-merges"]
     if first_parent:
         args.append("--first-parent")
     text = run_text(repo, *args, *(revs or ["HEAD"]), "--", path)

@@ -113,7 +113,7 @@ There are three kinds of delivery. All of them read a csv file (`--file F`, or `
 - `update`: fails if the key is missing; only the change set's columns change.
 - `delete`: only the key columns are needed.
 
-The row commands reject a file with an `_op` column; mixed operations belong in `apply`. The name `_op` can be configured if a table already has such a column.
+The row commands reject a file with an `_op` column; mixed operations belong in `apply`. A table that has a column named `_op` takes only the row commands, which treat `_op` as an ordinary column; `apply` refuses it.
 
 **Snapshot delivery.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
 
@@ -143,12 +143,12 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 | difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
 | delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
 | row history | `csvh trace -t T --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells |
-| timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension) |
+| timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension). With a range `A..B`, the row versions that exist at `A` start at `A` |
 | comparison | `csvh compare -t T A B` | how two histories relate (see 11) |
 
 **Effective change sets are exact.** `_op` is `insert`, `update` or `delete`, never `upsert`. Inserted and updated keys carry their full new row (a csv can't mark single cells as unchanged), and deleted keys carry only the key. Applying it with `csvh apply` on the start state reproduces the end state, and the strict checks catch a wrong start state. The net change over a range is simply the diff between its end states, so no separate squash command is needed.
 
-**`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. The `_` prefix of the extra columns is the same configurable prefix as `_op`.
+**`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. A commit that removes the table file ends all its row versions. Merge commits are never deliveries, even when the merged branch added delivery records. The extra columns start with `_`; a table that already has one of these columns can't have a timeline.
 
 ### 6. Per-table options (`tables.json`)
 | Option | Values (default first) |

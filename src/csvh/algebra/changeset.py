@@ -46,17 +46,21 @@ def changeset_read(schema: Schema, header: tuple[str, ...], rows: Iterable[Row],
     ``forced_op`` is set for the row commands (insert/update/upsert/delete);
     their files must not have an ``_op`` column. Without it, ``_op`` is
     optional and defaults to upsert.
+
+    A table with a column named ``_op`` takes only the row commands; for
+    them ``_op`` is an ordinary data column.
     """
     schema.require_key("a change set")
     if forced_op is not None and forced_op not in OPS:
         raise ChangeSetError(f"unknown operation: {forced_op}")
-    if op_column in schema.columns:
-        raise SchemaError(f"table already has a column named {op_column!r}; "
-                          "configure another operation column name")
-    has_op = op_column in header
+    op_is_data = op_column in schema.columns
+    if op_is_data and forced_op is None:
+        raise SchemaError(f"table has a column named {op_column!r}, so apply can't tell "
+                          "operations from data; use insert, update, upsert or delete")
+    has_op = op_column in header and not op_is_data
     if has_op and forced_op is not None:
         raise ChangeSetError(f"{source}: an {op_column!r} column is only allowed with apply")
-    data_cols = [c for c in header if c != op_column]
+    data_cols = [c for c in header if c != op_column or op_is_data]
     unknown = sorted(c for c in data_cols if c not in schema.columns)
     if unknown:
         raise ChangeSetError(f"{source}: unknown column(s): {', '.join(unknown)}")

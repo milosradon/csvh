@@ -91,7 +91,8 @@ csvh: error: stdin: duplicate key (site=1, sku=A)
 csvh: error: column set differs from the table: missing column(s): name
 ```
 
-The row commands reject a file with an `_op` column. Deliveries are refused
+The row commands reject a file with an `_op` column, unless the table itself
+has an `_op` column (then only the row commands work). Deliveries are refused
 while the table has pending merge conflicts.
 
 ## Producing a change set from the history

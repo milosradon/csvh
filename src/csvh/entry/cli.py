@@ -129,7 +129,8 @@ def cmd_deliver(args) -> int:
     else:
         path = input_path(repo, args.file)
         data, filename = path.read_bytes(), args.file
-        inbox = path if path.parent == repo.csvh_dir / "inbox" else None
+        in_inbox = path.resolve().parent == (repo.csvh_dir / "inbox").resolve()
+        inbox = path if in_inbox else None
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,

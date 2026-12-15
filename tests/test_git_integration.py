@@ -177,3 +177,59 @@ def test_outside_git_and_v1_repo(tmp_path, monkeypatch, run):
     (tmp_path / ".csvh/HEAD").write_text("ref: refs/heads/main\n")
     code, _, err = run("status")
     assert code == 1 and "v1 repository" in err
+
+
+def test_timeline_of_a_range(repo, run):
+    git("tag", "v1", cwd=repo)
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n")
+    git("commit", "-qam", "edit", cwd=repo)
+    code, out, err = run("timeline", "v1..HEAD")
+    assert code == 0, err
+    rows = out.splitlines()
+    v1 = git("rev-parse", "v1", cwd=repo).stdout.strip()
+    head = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+    # the versions open at v1 start there; id=1 changes inside the range
+    assert len(rows) == 1 + 3
+    assert rows[1].startswith("10;1;a;") and f";{v1};{head};" in rows[1]
+    assert rows[2].startswith("11;1;a;") and f";{head};;" in rows[2]
+    assert rows[3].startswith("20;2;b;") and f";{v1};;" in rows[3]
+
+
+def test_timeline_closes_versions_when_the_file_is_removed(repo, run):
+    git("rm", "-q", "data/people.csv", cwd=repo)
+    git("commit", "-qm", "remove the file", cwd=repo)
+    removed = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+    (repo / "data").mkdir(exist_ok=True)
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;12\n")
+    git("add", "data/people.csv", cwd=repo)
+    git("commit", "-qm", "restore", cwd=repo)
+    code, out, err = run("timeline")
+    assert code == 0, err
+    rows = out.splitlines()
+    assert len(rows) == 1 + 3                          # 1;a;10, 1;a;12 and 2;b;20
+    assert rows[1].startswith("10;1;a;") and f";{removed};" in rows[1]
+    assert rows[3].startswith("20;2;b;") and f";{removed};" in rows[3]
+    assert "remove the file" in run("log")[1]
+
+
+def test_merge_commit_is_not_a_delivery(repo, run):
+    git("checkout", "-qb", "b", cwd=repo)
+    (repo / "u.csv").write_text("id;age\n1;11\n")
+    assert run("upsert", "--file", "u.csv")[0] == 0
+    git("checkout", "-q", "main", cwd=repo)
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;10\n2;b;21\n")
+    git("commit", "-qam", "edit on main", cwd=repo)
+    git("merge", "-q", "--no-ff", "-m", "merge b", "b", cwd=repo)
+    log = run("log")[1].splitlines()
+    assert "merge b" in log[0] and "(edit)" in log[0]
+    assert all(r.endswith(";") for r in run("timeline")[1].splitlines()[1:])   # no _delivery
+
+
+def test_diff_driver_falls_back_on_invalid_utf8(repo, run, tmp_path):
+    old, new = tmp_path / "old.csv", tmp_path / "new.csv"
+    old.write_bytes(b"age;id;name\n10;1;a\n")
+    new.write_bytes(b"age;id;name\n10;1;M\xfcller\n")
+    code, out, _ = run("diff-driver", "data/people.csv", str(old), "x", "100644",
+                       str(new), "y", "100644")
+    assert code == 0
+    assert "cannot compare as a table" in out and "not valid UTF-8" in out

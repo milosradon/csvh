@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import CsvhError, gitx
 from ..algebra import (Conflict, RowChange, rows_canonicalize, rows_diff, rows_merge,
                        rows_merge_conflict_table)
-from ..csvio import read_csv, to_bytes
+from ..csvio import CsvFormatError, read_csv, to_bytes
 from ..store import canonical_bytes, parse_canonical
 from .checks import blob_problem
 from .errors import EditionError
@@ -39,7 +39,11 @@ def clean(repo: Repo, path: str, data: bytes) -> tuple[bytes, str | None]:
 def _rows(spec: TableSpec, data: bytes, source: str):
     if not data:
         return iter(())
-    header, rows = read_csv(io.StringIO(data.decode("utf-8-sig"), newline=""), source)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise CsvFormatError(f"{source}: not valid UTF-8") from None
+    header, rows = read_csv(io.StringIO(text, newline=""), source)
     return rows_canonicalize(spec.schema, header, rows, what=source)
 
 

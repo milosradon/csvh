@@ -52,7 +52,14 @@ def history_versions(schema: Schema, steps: Iterable[tuple[Step, Iterable[RowCha
         for c in changes:
             if keys is not None and c.key not in keys:
                 continue
-            if c.op != INSERT:
+            if c.op == INSERT:
+                if c.key in open_:
+                    raise SchemaError(f"step {step.commit[:10]}: inserts key "
+                                      f"({schema.key_desc(c.key)}), which already has a row")
+            else:
+                if c.key not in open_:
+                    raise SchemaError(f"step {step.commit[:10]}: changes key "
+                                      f"({schema.key_desc(c.key)}), which has no row")
                 row, start, sidx = open_.pop(c.key)
                 yield Version(c.key, row, start, step, sidx)
             if c.op != DELETE:

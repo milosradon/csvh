@@ -104,7 +104,10 @@ def delivery_record(command: str, cs: ChangeSet, stats: ApplyStats, provenance: 
     """Record for a finished change-set delivery, plus the keys file (header, rows) if needed."""
     ops = stats.ops_seen or {cs.forced_op or "upsert"}
     op = next(iter(ops)) if len(ops) == 1 else None
-    covers_all = stats.deletes == 0 and stats.changeset_rows == stats.result_rows
+    # with mixed operations the keys file keeps each row's operation, even when
+    # the change set covers every key
+    covers_all = (op is not None and stats.deletes == 0
+                  and stats.changeset_rows == stats.result_rows)
     rec = DeliveryRecord(command, provenance, cs.columns, op,
                          ALL_KEYS if covers_all else LISTED_KEYS, cs.had_op_column)
     if covers_all:
