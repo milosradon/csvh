@@ -285,7 +285,7 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 | `show`, `delivery show`, `timeline`, `diff --format csv` | `csv` |
 
 - **Formats:** `--format text|csv|json|table`, where it makes sense for the view. `table` prints aligned columns, for reading csv results in a terminal.
-- **On a terminal:** text uses colour (`+` green, `-` red, `~` yellow), and long output goes through **git's pager** (`git var GIT_PAGER`, which respects `core.pager` and `GIT_PAGER`). `--no-pager` and `--color=never|always|auto` behave as in git.
+- **On a terminal:** text uses colour (`+` green, `-` red, `~` yellow), and long output goes through **git's pager** (`git var GIT_PAGER`, which respects `core.pager` and `GIT_PAGER`). If the pager program can't be found, csvh prints without one. On Windows, where git's default `less` lives in Git's own `usr/bin` and isn't on `PATH` for cmd or PowerShell, csvh uses it from there. `--no-pager` and `--color=never|always|auto` behave as in git.
 - **When piped:** no colour and no pager, so output can be piped safely.
 - csvh has no graphical visualization. Every view can produce csv or json, which external tools (spreadsheets, VisiData, pandas, SQL) can display.
 

@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator
@@ -114,7 +116,42 @@ def _pager_command(repo: Repo | None) -> str | None:
         cmd = gitx.git_var(repo.git, "GIT_PAGER") if repo else os.environ.get("PAGER", "less")
     except Exception:
         cmd = "less"
-    return None if cmd in ("", "cat") else cmd
+    return None if cmd in ("", "cat") else resolve_pager(cmd)
+
+
+def resolve_pager(cmd: str, which=shutil.which, windows: bool = os.name == "nt") -> str | None:
+    """The pager command, if its program can be found; else None (print to stdout).
+
+    Git's default pager is ``less``. Git for Windows ships it in its own
+    ``usr/bin``, which isn't on PATH for cmd or PowerShell; it is used from there.
+    """
+    try:
+        parts = shlex.split(cmd, posix=not windows)
+    except ValueError:
+        return cmd                       # let the shell make sense of it
+    if not parts:
+        return None
+    prog, rest = parts[0].strip('"'), cmd.lstrip()[len(parts[0]):]
+    if which(prog):
+        return cmd
+    if windows:
+        bundled = _git_for_windows_tool(prog, which)
+        if bundled is not None:
+            return subprocess.list2cmdline([str(bundled)]) + rest
+    return None
+
+
+def _git_for_windows_tool(prog: str, which) -> Path | None:
+    """``<Git install>/usr/bin/<prog>.exe``, found from git.exe (in cmd/, bin/ or mingw64/bin/)."""
+    git = which("git")
+    if not git:
+        return None
+    name = prog if prog.lower().endswith(".exe") else prog + ".exe"
+    for d in list(Path(git).resolve().parents)[:3]:
+        tool = d / "usr" / "bin" / name
+        if tool.is_file():
+            return tool
+    return None
 
 
 # ---- formats ----------------------------------------------------------------------
