@@ -14,7 +14,8 @@ from .. import CsvhError, gitx
 from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
                        RowChange, Summary, changeset_apply, changeset_read, delivery_rebuild,
                        delivery_record, delivery_snapshot_record, rows_diff, snapshot_read)
-from ..csvio import format_line, read_csv, read_csv_bytes, to_bytes
+from ..csvio import (UTF8, decode, format_line, normalize_encoding, read_csv, read_csv_bytes,
+                     to_bytes)
 from .errors import DomainError
 from .history import read_blob, record_dir
 from .registry import TableSpec
@@ -35,14 +36,14 @@ class Prepared:
     changes: list[RowChange] = field(default_factory=list)   # only if requested
     new_table: Path | None = None                             # temp file with the new state
     original: bytes = b""
+    warnings: list[str] = field(default_factory=list)          # about the encoding
 
 
-def _decode(data: bytes, source: str) -> tuple[tuple[str, ...], Iterator[Row]]:
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise DomainError(f"{source}: not valid UTF-8") from None
-    return read_csv(io.StringIO(text, newline=""), source)
+def _decode(data: bytes, source: str, encoding: str
+            ) -> tuple[tuple[str, ...], Iterator[Row], list[str]]:
+    text, warnings = decode(data, source, encoding)
+    header, rows = read_csv(io.StringIO(text, newline=""), source)
+    return header, rows, warnings
 
 
 def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
@@ -59,12 +60,13 @@ def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
 
 
 def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
-            label: str = "", collect_changes: bool = False, write_to: Path | None = None
-            ) -> Prepared:
+            label: str = "", collect_changes: bool = False, write_to: Path | None = None,
+            encoding: str = UTF8) -> Prepared:
     """Apply a delivered file to the table's HEAD state.
 
     The new state is streamed into ``write_to`` (if given); nothing in the
     repository changes. Errors in the delivered file are raised here.
+    ``encoding`` is the delivered file's; the table is always UTF-8.
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
@@ -74,8 +76,10 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     if blob is None:
         raise DomainError(f"table {spec.name} is not committed yet")
     old = read_blob(repo, schema, blob, f"HEAD:{spec.path}")
-    header, rows = _decode(data, filename)
-    prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label)
+    encoding = normalize_encoding(encoding)
+    header, rows, warnings = _decode(data, filename, encoding)
+    prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label,
+                      encoding)
 
     changes: list[RowChange] = []
     summary = Summary()
@@ -91,7 +95,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
         for c in rows_diff(schema, old, new):
             on_change(c)
         return Prepared(spec, delivery_snapshot_record(prov), None, summary, changes,
-                        write_to, data)
+                        write_to, data, warnings)
 
     cs = changeset_read(schema, header, rows, op_column=OP_COLUMN, source=filename,
                         forced_op=None if command == "apply" else command)
@@ -101,7 +105,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     for _ in new:
         pass
     record, keys_file = delivery_record(command, cs, stats, prov, keys, OP_COLUMN)
-    return Prepared(spec, record, keys_file, summary, changes, write_to, data)
+    return Prepared(spec, record, keys_file, summary, changes, write_to, data, warnings)
 
 
 def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:

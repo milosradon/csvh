@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 from .. import CsvhError, gitx
 from ..algebra import (Key, Row, RowChange, Summary, history_timeline, history_trace,
                        history_versions, rows_diff_summarize)
-from ..csvio import read_csv_path
+from ..csvio import UTF8, decode, read_csv
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
                       diff, diff_blobs, read_blob, steps, table_history)
 
@@ -94,20 +95,29 @@ def diff_view(repo: Repo, name: str | None, revs: list[str]) -> tuple[TableSpec,
     return spec, list(diff(repo, spec.name, a, b))
 
 
-def read_keys(spec: TableSpec, file: Path) -> set[Key]:
-    with read_csv_path(file) as (header, rows):
-        missing = [k for k in spec.key if k not in header]
-        if missing:
-            raise DomainError(f"{file}: key column(s) missing: {', '.join(missing)}")
-        idx = [header.index(k) for k in spec.key]
-        return {tuple(r[i] for i in idx) for r in rows}
+def read_keys(spec: TableSpec, file: Path, encoding: str = UTF8) -> tuple[set[Key], list[str]]:
+    """The keys listed in a csv file, and warnings about its encoding."""
+    try:
+        data = file.read_bytes()
+    except FileNotFoundError:
+        raise DomainError(f"file not found: {file}") from None
+    text, warnings = decode(data, str(file), encoding)
+    header, rows = read_csv(io.StringIO(text, newline=""), str(file))
+    missing = [k for k in spec.key if k not in header]
+    if missing:
+        raise DomainError(f"{file}: key column(s) missing: {', '.join(missing)}")
+    idx = [header.index(k) for k in spec.key]
+    return {tuple(r[i] for i in idx) for r in rows}, warnings
 
 
-def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str]):
+def trace_view(repo: Repo, name: str | None, keys_file: Path, revs: list[str],
+               encoding: str = UTF8):
+    """(spec, events, warnings) for the rows whose keys are in ``keys_file``."""
     spec = repo.registry().select(name)
-    keys = read_keys(spec, keys_file)
+    keys, warnings = read_keys(spec, keys_file, encoding)
     states = table_history(repo, spec.name, revs)
-    return spec, list(history_trace(spec.schema, steps(repo, spec.schema, states), keys))
+    return (spec, list(history_trace(spec.schema, steps(repo, spec.schema, states), keys)),
+            warnings)
 
 
 def timeline_view(repo: Repo, name: str | None, revs: list[str]):

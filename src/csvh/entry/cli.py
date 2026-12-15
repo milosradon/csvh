@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
 from ..algebra import Summary, rows_diff_summarize
+from ..csvio import UTF8, normalize_encoding
 from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
                       describe_editions, diff_files, merge_files, merge_registries,
                       require_install_level, write_conflicts)
@@ -73,9 +74,13 @@ def cmd_install(args) -> int:
 def cmd_add(args) -> int:
     keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
     _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
-                           install_command(), keep_originals=args.keep_originals)
+                           install_command(), keep_originals=args.keep_originals,
+                           encoding=args.encoding)
     for m in msgs:
-        print(m)
+        if m.startswith("warning: "):
+            warn(m.removeprefix("warning: "))
+        else:
+            print(m)
     return EXIT_OK
 
 
@@ -134,7 +139,9 @@ def cmd_deliver(args) -> int:
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,
-                           inbox_file=inbox)
+                           inbox_file=inbox, encoding=args.encoding)
+    for w in p.warnings:
+        warn(w)
     if args.dry:
         with _sink(args, repo) as sink:
             if want:
@@ -228,7 +235,10 @@ def cmd_diff(args) -> int:
 
 def cmd_trace(args) -> int:
     repo = _repo()
-    spec, events = wf.trace_view(repo, args.table, input_path(repo, args.file), args.revs)
+    spec, events, warnings = wf.trace_view(repo, args.table, input_path(repo, args.file),
+                                           args.revs, encoding=args.encoding)
+    for w in warnings:
+        warn(w)
     with _sink(args, repo) as sink:
         if args.format in ("csv", "json"):
             header = ("_commit", "_date", "_delivery", "_op") + spec.columns
@@ -417,6 +427,18 @@ def cmd_hook(args) -> int:
 
 # ---- parser -----------------------------------------------------------------------
 
+def _encoding(value: str) -> str:
+    try:
+        return normalize_encoding(value)
+    except CsvhError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def encoding_option(s, help_: str = "the file's encoding (default utf-8)") -> None:
+    s.add_argument("--encoding", type=_encoding, default=UTF8, metavar="ENC",
+                   help=help_ + ", e.g. cp1252 or latin-1")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csvh", description="Historized csv tables on top of git.")
     p.add_argument("--version", action="version",
@@ -453,6 +475,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name", help="table name (default: the file name without .csv)")
     s.add_argument("--keep-originals", action="store_true",
                    help="also store the original bytes of every delivered file")
+    encoding_option(s, "the file's encoding; it is converted to UTF-8 in place")
     s.add_argument("-m", "--message")
 
     s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")
@@ -475,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
         s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
         s.add_argument("--label", default="", help="label for the delivery record")
+        encoding_option(s)
         s.add_argument("-m", "--message", help="commit message")
 
     s = cmd("delivery", None, "work with deliveries")
@@ -508,6 +532,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = cmd("trace", cmd_trace, "history of the rows whose keys are in a csv file")
     table(s)
     s.add_argument("--file", required=True, help="csv with the key columns")
+    encoding_option(s)
     s.add_argument("revs", nargs="*", metavar="REV")
     out(s, ("text", "csv", "json"), "text")
 

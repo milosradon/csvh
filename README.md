@@ -45,7 +45,9 @@ csvh show --at 2026-03-10                # the table at a date
 ```
 
 csv files use `;` as the separator and UTF-8. Cell values can't contain
-newlines.
+newlines. Incoming files in another encoding are read with `--encoding`, e.g.
+`csvh upsert --file supplier.csv --encoding cp1252`; csvh stores them in
+UTF-8.
 
 ## Examples
 

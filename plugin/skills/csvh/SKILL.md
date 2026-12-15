@@ -37,7 +37,8 @@ If there is no `.git` but there is `.csvh/git`, the repository is
 
 ## File format
 
-- Separator `;`, encoding UTF-8, first line is the header.
+- Separator `;`, encoding UTF-8, first line is the header. A file in another
+  encoding is read with `--encoding ENC` (see below); csvh stores UTF-8.
 - Cell values must not contain newlines.
 - A table's name, key columns, column set and storage mode are **fixed**
   when it is added. Adding, removing or renaming a column, or changing the
@@ -138,8 +139,10 @@ converting:
   lookups. Convert representations; don't correct data.
 - Prefer `update` over `upsert` when only existing rows should change, so
   a badly converted key fails instead of adding a row.
-- Name the original file in `-m`: the delivery record hashes the converted
-  file, not the original.
+- If only the encoding is wrong, don't convert: pass `--encoding cp1252`
+  (or whatever it is) with the original file. Then the record hashes the
+  original bytes. Otherwise name the original file in `-m`: the delivery
+  record hashes the converted file, not the original.
 - Check row counts and the dry run. Many `~` means a convention mismatch,
   unexpected `+` means a key mismatch. Report the mapping, conversions and
   dropped rows or columns before the real delivery.

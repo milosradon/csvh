@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import gitx
 from ..algebra import Schema, rows_canonicalize
-from ..csvio import read_csv_path
+from ..csvio import UTF8, normalize_encoding, read_csv_path, transcode
 from ..domain import (ATTRIBUTES, GITIGNORE, INSTALL_KEY, INSTALL_LEVEL, TABLES, DomainError,
                       Repo, TableSpec, check_name, check_path, require_install_level)
 from .common import Undo, require_committed_and_clean
@@ -61,15 +61,52 @@ def init(root: Path, command: list[str]) -> tuple[Repo, list[str]]:
 
 def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
               message: str | None = None, install_command: list[str] | None = None,
-              keep_originals: bool = False) -> tuple[TableSpec, list[str]]:
-    """Start tracking a csv file as a table, in one commit."""
+              keep_originals: bool = False, encoding: str = UTF8
+              ) -> tuple[TableSpec, list[str]]:
+    """Start tracking a csv file as a table, in one commit.
+
+    A file in another ``encoding`` is converted to UTF-8 in place; its
+    original bytes are kept in ``.csvh/inbox/applied/``. Returns the table and
+    messages; warnings about the encoding are among them, prefixed ``warning:``.
+    """
     path = repo.rel(file)
     check_path(path)
     name = name or Path(path).stem
     check_name(name)
-    if not (repo.root / path).is_file():
+    working = repo.root / path
+    if not working.is_file():
         raise DomainError(f"no such file: {path}")
-    with read_csv_path(repo.root / path) as (header, rows):
+    encoding = normalize_encoding(encoding)
+    converted = working.with_name(working.name + ".csvh-utf8") if encoding != UTF8 else None
+    warnings = transcode(working, converted, encoding, path)
+    try:
+        schema, n = _check_new_table(converted or working, path, key)
+    except BaseException:
+        if converted:
+            converted.unlink(missing_ok=True)
+        raise
+    msgs = [f"warning: {w}" for w in warnings]
+    kept = None
+    if converted:
+        kept = _keep_original(repo, working)
+        converted.replace(working)
+        msgs.append(f"converted {path} from {encoding} to UTF-8; original kept in "
+                    f"{repo.rel(kept)}")
+    try:
+        spec, more = _commit_new_table(repo, path, name, schema, keep_originals, message,
+                                       install_command)
+    except BaseException:
+        if kept:
+            kept.replace(working)
+        raise
+    msgs += more
+    msgs.append(f"added table {name} ({path}, {n} rows, key: "
+                f"{', '.join(spec.key) or 'none'})")
+    return spec, msgs
+
+
+def _check_new_table(file: Path, path: str, key: list[str]) -> tuple[Schema, int]:
+    with read_csv_path(file) as (header, rows):
         if not header:
             raise DomainError(f"{path} is empty; it needs at least a header row")
         missing = [k for k in key if k not in header]
@@ -77,6 +114,24 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
             raise DomainError(f"key column(s) not in {path}: {', '.join(missing)}")
         schema = Schema.of(header, key)
         n = sum(1 for _ in rows_canonicalize(schema, header, rows, what=path))
+    return schema, n
+
+
+def _keep_original(repo: Repo, working: Path) -> Path:
+    """Move a converted table's original bytes to .csvh/inbox/applied/ (ignored)."""
+    applied = repo.csvh_dir / "inbox" / "applied"
+    applied.mkdir(parents=True, exist_ok=True)
+    target, n = applied / working.name, 2
+    while target.exists():
+        target = applied / f"{working.stem}-{n}{working.suffix}"
+        n += 1
+    working.replace(target)
+    return target
+
+
+def _commit_new_table(repo: Repo, path: str, name: str, schema: Schema, keep_originals: bool,
+                      message: str | None, install_command: list[str] | None
+                      ) -> tuple[TableSpec, list[str]]:
     spec = TableSpec(name, path, schema.key, schema.columns, keep_originals=keep_originals)
     reg = repo.registry(write=True)
     reg.add(spec)
@@ -95,8 +150,6 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
         gitx.git_add(repo.git, path, renormalize=gitx.index_has(repo.git, path))
         gitx.git_commit_only(repo.git, message or f"csvh: add table {name}", TABLES, GITIGNORE,
                          ATTRIBUTES, path)
-    msgs.append(f"added table {name} ({path}, {n} rows, key: "
-                f"{', '.join(spec.key) or 'none'})")
     return spec, msgs
 
 
