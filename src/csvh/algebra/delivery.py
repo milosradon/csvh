@@ -34,6 +34,7 @@ class Provenance:
     filename: str          # as given, or "stdin"
     delivered_at: str      # UTC, ISO 8601, e.g. 2026-12-12T15:30:00Z
     label: str = ""
+    encoding: str = "utf-8"   # of the original bytes; the record leaves out utf-8
 
     @staticmethod
     def now() -> str:
@@ -63,6 +64,8 @@ class DeliveryRecord:
                                   "filename": self.provenance.filename,
                                   "delivered_at": self.provenance.delivered_at,
                                   "label": self.provenance.label}}
+        if self.provenance.encoding != "utf-8":
+            d["provenance"]["encoding"] = self.provenance.encoding
         if not self.is_snapshot:
             d.update(columns=list(self.columns), op=self.op, keys=self.keys,
                      had_op_column=self.had_op_column)
@@ -71,7 +74,8 @@ class DeliveryRecord:
     @classmethod
     def from_json(cls, d: dict) -> "DeliveryRecord":
         p = d["provenance"]
-        prov = Provenance(p["sha256"], p["filename"], p["delivered_at"], p.get("label", ""))
+        prov = Provenance(p["sha256"], p["filename"], p["delivered_at"], p.get("label", ""),
+                          p.get("encoding", "utf-8"))
         if d["command"] == SNAPSHOT:
             return cls(SNAPSHOT, prov)
         return cls(d["command"], prov, tuple(d["columns"]), d.get("op"), d["keys"],

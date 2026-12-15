@@ -37,7 +37,8 @@ If there is no `.git` but there is `.csvh/git`, the repository is
 
 ## File format
 
-- Separator `;`, encoding UTF-8, first line is the header.
+- Separator `;`, encoding UTF-8, first line is the header. A file in another
+  encoding is read with `--encoding ENC` (see below); csvh stores UTF-8.
 - Cell values must not contain newlines.
 - A table's name, key columns, column set and storage mode are **fixed**
   when it is added. Adding, removing or renaming a column, or changing the
@@ -138,8 +139,10 @@ converting:
   lookups. Convert representations; don't correct data.
 - Prefer `update` over `upsert` when only existing rows should change, so
   a badly converted key fails instead of adding a row.
-- Name the original file in `-m`: the delivery record hashes the converted
-  file, not the original.
+- If only the encoding is wrong, don't convert: pass `--encoding cp1252`
+  (or whatever it is) with the original file. Then the record hashes the
+  original bytes. Otherwise name the original file in `-m`: the delivery
+  record hashes the converted file, not the original.
 - Check row counts and the dry run. Many `~` means a convention mismatch,
   unexpected `+` means a key mismatch. Report the mapping, conversions and
   dropped rows or columns before the real delivery.
@@ -190,8 +193,9 @@ csvh add data/prices.csv --key sku -m "Track the price list"
 csvh add data/stock.csv --key site,sku   # composite key, comma separated
 ```
 
-Outside any git repository: `csvh init` first (standalone mode), then
-`csvh add`. Choose the key with care: it can't be changed later, must be
+`csvh init` sets up a repository before its first table: inside git it
+creates `.csvh/` with the ignored `.csvh/inbox/` and runs `csvh install`;
+outside any git repository it creates a standalone one. Then `csvh add`. Choose the key with care: it can't be changed later, must be
 unique per row, and decides how rows are matched in diffs, deliveries and
 merges. `--keep-originals` also commits the original bytes of every delivered
 file. `csvh rm` stops tracking a table, `csvh mv NEWPATH` moves its file.

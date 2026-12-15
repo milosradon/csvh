@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -48,15 +49,21 @@ def output_path(repo: Repo | None, name: str) -> Path:
 
 
 def input_path(repo: Repo | None, name: str) -> Path:
-    """``--file NAME``: as given, else a bare name is looked up in .csvh/inbox/."""
+    """``--file NAME``: as given, else a relative NAME is looked up in .csvh/inbox/.
+
+    ``supplier/x.csv`` finds ``.csvh/inbox/supplier/x.csv``; nothing outside
+    the inbox is found that way.
+    """
     p = Path(name)
     if p.exists():
         warn_if_unignored(repo, p)
         return p
-    if "/" not in name and repo is not None and (repo.csvh_dir / "inbox" / name).exists():
-        return repo.csvh_dir / "inbox" / name
+    if repo is not None and not p.is_absolute():
+        q = repo.inbox / p
+        if q.is_file() and repo.inbox_rel(q) is not None:
+            return q
     raise DomainError(f"no such file: {name}"
-                      + (" (also not in .csvh/inbox/)" if "/" not in name else ""))
+                      + (" (also not in .csvh/inbox/)" if not p.is_absolute() else ""))
 
 
 class Sink:
@@ -89,16 +96,16 @@ def open_sink(repo: Repo | None, out: str | None, pager: bool, color: str) -> It
     env = dict(os.environ)
     env.setdefault("LESS", "FRX")
     env.setdefault("LV", "-c")
-    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env,
-                            encoding="utf-8", newline="")
+    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env)
     assert proc.stdin
+    stdin = io.TextIOWrapper(proc.stdin, encoding="utf-8", newline="")
     try:
-        yield Sink(proc.stdin, True, use_color)
+        yield Sink(stdin, True, use_color)
     except BrokenPipeError:
         pass
     finally:
         with contextlib.suppress(BrokenPipeError):
-            proc.stdin.close()
+            stdin.close()
         proc.wait()
 
 

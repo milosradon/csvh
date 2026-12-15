@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import IO
 
+from .encoding import decode
 from .errors import CsvFormatError
 
 Row = tuple[str, ...]
@@ -78,10 +79,7 @@ def read_csv(stream: IO[str], source: str = "<csv>") -> tuple[Row, Iterator[Row]
 
 def read_csv_bytes(data: bytes, source: str = "<csv>") -> tuple[Row, list[Row]]:
     """Read a whole csv from bytes (eagerly)."""
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError as e:
-        raise CsvFormatError(f"{source}: not valid UTF-8: {e}") from None
+    text, _ = decode(data, source)
     header, rows = read_csv(io.StringIO(text, newline=""), source)
     return header, list(rows)
 

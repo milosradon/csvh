@@ -22,6 +22,12 @@ IGNORED_DIRS = ("conflicts/", "inbox/", "out/", "git/")
 INSTALL_KEY = "csvh.install"         # git config: the install level (see editions.py)
 
 
+def _refuse_v1(root: Path) -> None:
+    if (root / CSVH / "HEAD").exists():
+        raise DomainError(f"{root / CSVH} is a csvh v1 repository, which v2 doesn't read; "
+                          "remove it and add the tables again with 'csvh add'")
+
+
 def attribute_line(path: str) -> str:
     return f"/{path} filter=csvh diff=csvh merge=csvh"
 
@@ -65,9 +71,7 @@ class Repo:
         """The closest repository above cwd: a standalone csvh root or a git work tree."""
         cwd = Path(cwd or Path.cwd()).resolve()
         for d in (cwd, *cwd.parents):
-            if (d / CSVH / "HEAD").exists():
-                raise DomainError(f"{d / CSVH} is a csvh v1 repository, which v2 doesn't read; "
-                                  "remove it and add the tables again with 'csvh add'")
+            _refuse_v1(d)
             if (d / STANDALONE_GIT / "HEAD").exists():
                 return cls.standalone_at(d)
             if (d / ".git").exists():
@@ -83,14 +87,29 @@ class Repo:
         """Create a standalone repository: git dir in .csvh/git, work tree = root."""
         root = Path(root).resolve()
         if gitx.repo_toplevel(root) is not None:
-            raise DomainError(f"{root} is inside a git repository; "
-                              "use 'csvh add' there instead of 'csvh init'")
-        if (root / STANDALONE_GIT).exists() or (root / CSVH / "HEAD").exists():
+            raise DomainError(f"{root} is inside a git repository; use Repo.init_in_git")
+        _refuse_v1(root)
+        if (root / STANDALONE_GIT).exists():
             raise DomainError(f"a csvh repository already exists in {root}")
         root.mkdir(parents=True, exist_ok=True)
         repo = cls.standalone_at(root)
         repo.ensure_csvh_dir()           # .gitignore lists git/ before git sees it
         gitx.run(repo.git, "init", "-q", "-b", "main")
+        return repo
+
+    @classmethod
+    def init_in_git(cls, path: Path) -> "Repo":
+        """Prepare .csvh/ at the top of the git work tree containing path.
+
+        Creates .csvh/.gitignore and .csvh/inbox/; commits nothing. Running it
+        again is harmless: it only adds what is missing.
+        """
+        top = gitx.repo_toplevel(Path(path).resolve())
+        if top is None:
+            raise DomainError(f"{path} is not inside a git repository")
+        _refuse_v1(top)
+        repo = cls(top, GitRepo.at(top))
+        repo.ensure_csvh_dir()
         return repo
 
     # ---- paths ----------------------------------------------------------------
@@ -107,6 +126,32 @@ class Repo:
             return p.relative_to(self.root).as_posix()
         except ValueError:
             raise DomainError(f"{path} is outside the work tree {self.root}") from None
+
+    @property
+    def inbox(self) -> Path:
+        return self.csvh_dir / "inbox"
+
+    def inbox_rel(self, path: Path | str) -> str | None:
+        """Posix path of a file below .csvh/inbox/, outside applied/; else None."""
+        try:
+            rel = Path(path).resolve().relative_to(self.inbox.resolve())
+        except ValueError:
+            return None
+        return None if rel.parts[:1] == ("applied",) else rel.as_posix()
+
+    def applied_target(self, rel: str) -> Path:
+        """A free path for an inbox file once applied: .csvh/inbox/applied/<rel>.
+
+        An existing file of that name is never overwritten: ``x.csv`` becomes
+        ``x-2.csv``, ``x-3.csv``, ...
+        """
+        target = self.inbox / "applied" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stem, suffix, n = target.stem, target.suffix, 2
+        while target.exists():
+            target = target.with_name(f"{stem}-{n}{suffix}")
+            n += 1
+        return target
 
     def conflict_file(self, name: str) -> Path:
         return self.csvh_dir / "conflicts" / f"{name}.csv"
@@ -144,6 +189,7 @@ class Repo:
 
     def ensure_csvh_dir(self) -> None:
         self.csvh_dir.mkdir(exist_ok=True)
+        (self.csvh_dir / "inbox").mkdir(exist_ok=True)
         gi = self.root / GITIGNORE
         have = gi.read_text().splitlines() if gi.exists() else []
         missing = [d for d in IGNORED_DIRS if d not in have]

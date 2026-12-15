@@ -75,7 +75,7 @@ def test_log_show_trace_timeline(repo, run):
     assert log[1].strip() == "~ id=1  age: 10 -> 11"
     assert run("show", "HEAD~1")[1] == "age;id;name\n10;1;a\n20;2;b\n"
     assert "age  id  name" in run("show", "--format", "table")[1]
-    (repo / ".csvh/inbox").mkdir()
+    (repo / ".csvh/inbox").mkdir(exist_ok=True)
     (repo / ".csvh/inbox/keys.csv").write_text("id\n1\n")
     tr = run("trace", "--file", "keys.csv")[1].splitlines()     # found in the inbox
     assert len(tr) == 2 and "+ id=1" in tr[0] and "~ id=1  age: 10 -> 11" in tr[1]

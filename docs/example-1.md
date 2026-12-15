@@ -201,9 +201,10 @@ $ csvh upsert --file week10.csv --label supplier-x -m "Supplier X, week 10"
 delivered 20260309T070000Z-d1aa05-supplier-x to prices: +1 -0 ~1 (commit 88fc74024c)
 ```
 
-`week10.csv` is a bare file name that isn't in the current directory, so
-csvh looked for it in `.csvh/inbox/`. After the delivery, the file moves to
-`.csvh/inbox/applied/`:
+`week10.csv` isn't in the current directory, so csvh looked for it in
+`.csvh/inbox/`. After the delivery, the file moves to `.csvh/inbox/applied/`.
+Subfolders work the same way: `--file supplier-x/week10.csv` would be found
+in `.csvh/inbox/supplier-x/` and moved to `.csvh/inbox/applied/supplier-x/`.
 
 ```
 $ ls .csvh/inbox .csvh/inbox/applied
