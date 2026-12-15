@@ -26,12 +26,13 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
 
 ### 1. History lives in git (option A)
 - **Inside a git repo:** each table is a normal tracked file, and csvh hooks into git through `.gitattributes`:
-  - a **clean filter**, `csvh filter-clean`, stores the canonical form. An edit that only reorders rows or columns is then "no change" to git itself (`git status` and `git diff` stay quiet).
+  - a **clean filter**, `csvh filter-clean`, stores the canonical form. An edit that only reorders rows or columns is then "no change" to git itself (`git status` and `git diff` stay quiet). The filter **never fails**: git also runs it for `git status`, and a failing filter marked `required` would make `git status` die while a table is half-edited. Invalid data (duplicate keys, wrong columns) passes through unchanged with a warning, and the **pre-commit hook** refuses the commit (see 10).
+  - `csvh install` also sets `filter.csvh.smudge = cat` and `filter.csvh.required = true`. Without an explicit smudge command, a required filter makes git unable to check the file out.
   - a **diff driver** makes `git diff` / `git log -p` show row and cell diffs instead of line diffs.
   - a **merge driver** merges by key: a 3-way merge per key and column, with conflicts reported per cell.
 - `.gitattributes` is versioned. The driver definitions belong in `.git/config`, so every clone runs `csvh install` once.
 - **Branching, log, push and clone are plain git.** csvh does not wrap them, apart from table-aware views such as `csvh log -t T` (see 11).
-- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically.
+- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically. Plain `git` doesn't find this repository, so **`csvh git <args>`** runs git on it (commit, branch, switch, log, push, …); it works in both modes. `csvh init` refuses to run inside a git work tree, and commands find the closest repository above the current directory: a standalone root (`.csvh/git`) or a git work tree, whichever comes first.
 
 ### 2. `.csvh/` is a tracked directory of metadata
 - **Location.** There is one `.csvh/` per repository, at the root of the work tree: the outer repo's top level, or the directory where `csvh init` ran in standalone mode. csvh finds it by walking up from the current directory.
@@ -41,7 +42,7 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
 
 ```
 .csvh/
-  tables.json                         # name -> {path, key, storage, keep_originals}
+  tables.json                         # edition (see 13); name -> {path, key, storage, keep_originals}
   deliveries/<table>/<ts>-<hash>-<label>.json      # delivery records (see 5)
   deliveries/<table>/<ts>-<hash>-<label>.keys.csv  # key set, only for partial deliveries
   originals/<table>/...               # only if keep_originals
@@ -78,7 +79,7 @@ A later "rewrite history" feature can copy the history, change a constant, and r
 
 | Scope | Constant | Why it's fixed |
 |---|---|---|
-| repo | canonical format version (dialect, encoding, quoting, sort rule) | every blob depends on it |
+| repo | edition (canonical form and on-disk layout, see 13) | every blob depends on it; changed only by `csvh upgrade` |
 | repo | location of `.csvh/` (root of the work tree) | anchor for all paths |
 | table | name (identity in `tables.json`, delivery records, shard dirs) | referenced throughout history |
 | table | key columns | defines the canonical row order, matching, merge and change sets |
@@ -112,7 +113,7 @@ There are three kinds of delivery. All of them read a csv file (`--file F`, or `
 - `update`: fails if the key is missing; only the change set's columns change.
 - `delete`: only the key columns are needed.
 
-The row commands reject a file with an `_op` column; mixed operations belong in `apply`. The name `_op` can be configured if a table already has such a column.
+The row commands reject a file with an `_op` column; mixed operations belong in `apply`. A table that has a column named `_op` takes only the row commands, which treat `_op` as an ordinary column; `apply` refuses it.
 
 **Snapshot delivery.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
 
@@ -120,6 +121,9 @@ The row commands reject a file with an `_op` column; mixed operations belong in 
 - **Exactly one commit.** It contains the table change and the delivery record and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every delivered change set can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
 - **A clean table is required:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Commit or discard hand edits first.
 - **`--dry`** runs all checks: the file format, the key rules (`insert`/`update`), the fixed properties and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no delivery record, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
+- **A delivery that changes nothing** (e.g. an identical full copy) still makes its commit, which holds only the delivery record. `log`, `trace` and `timeline` list it, so the arrival is visible (`+0 -0 ~0`).
+- **Not during a merge:** a table with unresolved conflicts (`.csvh/conflicts/<table>.csv`) takes no deliveries.
+- **Atomic:** if writing or committing fails, the working file, the record files and the index are restored.
 - **Hand edits stay possible.** You edit the csv and commit it with git. Such commits have no delivery record. Their effective change set is available like any other commit's.
 
 **A delivery record instead of a stored copy.** Every delivered change set is fully determined by the table state of its own commit plus a small delivery record:
@@ -139,12 +143,12 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 | difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
 | delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
 | row history | `csvh trace -t T --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells |
-| timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension) |
+| timeline | `csvh timeline -t T [A..B]` | the whole history as one csv: one row per row version with the table's columns plus `_valid_from`, `_valid_to` (commit dates; empty `_valid_to` = still current), `_from_commit`, `_to_commit`, `_delivery` (type 2 slowly changing dimension). With a range `A..B`, the row versions that exist at `A` start at `A` |
 | comparison | `csvh compare -t T A B` | how two histories relate (see 11) |
 
 **Effective change sets are exact.** `_op` is `insert`, `update` or `delete`, never `upsert`. Inserted and updated keys carry their full new row (a csv can't mark single cells as unchanged), and deleted keys carry only the key. Applying it with `csvh apply` on the start state reproduces the end state, and the strict checks catch a wrong start state. The net change over a range is simply the diff between its end states, so no separate squash command is needed.
 
-**`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. The `_` prefix of the extra columns is the same configurable prefix as `_op`.
+**`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. A commit that removes the table file ends all its row versions. Merge commits are never deliveries, even when the merged branch added delivery records. The extra columns start with `_`; a table that already has one of these columns can't have a timeline.
 
 ### 6. Per-table options (`tables.json`)
 | Option | Values (default first) |
@@ -162,17 +166,18 @@ Update the "Developer details" section: `.csvh/` is tracked metadata (tables, de
 src/csvh/
   csvio/      L0  canonical dialect, row validation (field count, no newlines)
   algebra/    L1  schema, sorted streams, external sort, hunks→rows, apply,
-                  merge3, change set + delivery record model, row versions (pure)
+                  rows_merge, change set + delivery record model, row versions (pure)
   gitx/       L2g typed git adapter, persistent cat-file --batch  (no table knowledge)
   store/      L2  table storage: file | sharded
   domain/     L3  registry + constants, delivery records, history views, diff/merge services
   workflows/  L4  add, rm, mv, deliveries, stage/checkout, history views, check, resolve, install
   entry/      L5  cli, git drivers (clean/diff/merge), hooks
 ```
+- **Table-management commands are atomic.** `add`, `rm` and `mv` restore the files they changed and unstage everything if their commit fails. `mv` requires the table to be committed and unchanged since HEAD, so its commit is a pure move.
 - **Imports only go downward.** `algebra` and `csvio` must not import `gitx`, and `store` and `gitx` are siblings above `algebra`, with `store` allowed to use `gitx`. `tests/test_layers.py` parses each module's imports with `ast` and fails if any import goes upward or sideways in a way that isn't allowed. There are no extra dependencies.
 - **Each subpackage exposes its public API in `__init__.py`.** Other layers import only from there, never from a subpackage's internal modules (the test checks this as well).
 - **Git filters start as one process per file** (`filter.csvh.clean = csvh filter-clean %f`). The driver code in `entry` stays a thin wrapper around a `domain` function that takes a path and an input stream and returns canonical bytes. Switching later to the long-running protocol (`filter.<name>.process`) then only changes `entry` and the config that `csvh install` writes.
-- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `ChangeSetError` (L1), `GitError` (L2g, carries git's stderr) and `ConstantViolation` (L3). Only `entry` turns them into messages and exit codes:
+- **Errors.** There is one base class, `CsvhError`. Each layer defines its own subclass in its own subpackage: `CsvFormatError` (L0), `SchemaError` / `ChangeSetError` (L1), `GitError` (L2g, carries git's stderr), `ConstantViolation` and `EditionError` (L3). Only `entry` turns them into messages and exit codes:
 
   | Exit code | Meaning |
   |---|---|
@@ -181,14 +186,15 @@ src/csvh/
   | 2 | usage error (argparse) |
   | 3 | `GitError` |
   | 4 | `ConstantViolation` |
+  | 5 | `EditionError`: the repository or clone needs a different csvh (see 13) |
 
   Exceptions that aren't a `CsvhError` are bugs and show a traceback. Git drivers follow git's conventions: a failed clean filter makes git refuse the operation, and a merge driver signals a conflict with a non-zero exit, not an error.
 - **Reuse from v1:** `table.py` → `csvio` + `algebra` (sort key changes to key-first), `ops.py` → applying change sets in `algebra`, `diff.py` → replaced by hunk pairing in `algebra` plus the diff service in `domain`, `store.py` → split into `gitx` (generic) and `domain`/`store`, `cli.py` → `entry`.
 
 ### 9. Merge conflicts: a separate conflict file
-- **The merge driver** (`csvh merge-driver %O %A %B %P`) tries `git merge-file` on the canonical blobs first. If that conflicts, it runs the key-aware `merge3` in L1.
+- **The merge driver** (`csvh merge-driver %O %A %B %P`, attribute `merge=csvh`) tries `git merge-file` on the canonical blobs first. If that conflicts (or its result isn't canonical with unique keys), it runs the key-aware `rows_merge` in L1. A side that can't be read as the table (e.g. committed without the filter) is merged as text with git's conflict markers, and the driver says why. Files that aren't tables are merged as text.
 - **When conflicts remain**, the driver writes:
-  - the **table** (`%A`) as valid canonical csv. Conflicting cells hold *ours*, and rows with a delete/modify conflict are kept.
+  - the **table** (`%A`) as valid canonical csv. Conflicting cells hold *ours*, and rows with a delete/modify conflict are kept. (When this equals our version, git leaves the working file as it was.)
   - **`.csvh/conflicts/<table>.csv`**, which lists one conflict per line:
 
     | key cols… | `_kind` | `_column` | `_base` | `_ours` | `_theirs` | `_resolved` |
@@ -198,13 +204,22 @@ src/csvh/
     | 12 | add-add | age | | 30 | 31 | |
 
   It then exits non-zero, so git marks the path as unmerged.
-- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The clean filter refuses to stage a table while its conflict file exists, so an unresolved merge can't be `git add`ed by accident.
-- **Resolving:** fill in `_resolved` (a value, or `delete`/`keep`), or use `csvh resolve -t T --ours|--theirs` for all of them at once. Then `csvh resolve -t T` writes the values into the table, deletes the conflict file and runs `git add`. `csvh status` lists tables with pending conflicts.
+- **Conflict files are never committed:** `.csvh/.gitignore` lists `conflicts/`. The pre-commit hook refuses a commit while a table's conflict file is pending, so an unresolved merge can't be committed by accident, not even after a plain `git add`. Deliveries to the table are refused too.
+- **Pending vs stale:** a conflict file is pending while a merge, cherry-pick, revert or rebase is in progress or the table is unmerged. After `git merge --abort` it is stale: it blocks nothing, `csvh status` mentions it, and `csvh resolve` removes it.
+- **Resolving:** fill in `_resolved`:
+
+    | conflict | `_resolved` |
+    |---|---|
+    | cell | `ours`, `theirs`, `base`, or `=<value>` (`=` alone: empty value) |
+    | add-add | `ours`, `theirs`, or `=<value>` |
+    | delete-modify | `keep`, `delete`, `ours` or `theirs` |
+
+  A literal value needs the `=` so that it can't be confused with the keywords, and so that an empty `_resolved` always means "not decided yet". Then `csvh resolve [-t T]` writes the decisions into the table, deletes the conflict file and runs `git add`; without `-t` it resolves every table with a conflict file. Undecided conflicts are an error, unless `--ours` or `--theirs` decides them. `csvh status` lists tables with pending conflicts.
 - The `_` prefix is the same configurable prefix as `_op` in change sets.
 
 ### 10. Guarding against clones without `csvh install`
 git can't require a filter, so a clone without `csvh install` would commit tables unsorted, and the order-independence would be lost for everybody.
-- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every delivery record must match its commit: replaying the delivery on the parent gives the recorded table. It exits non-zero on violations. `csvh install` adds it as a **pre-push hook**, and the README shows how to run it in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
+- **`csvh check [A..B]`** checks every table blob in the range: it must be canonical, have the recorded columns, unique keys and no newlines, and every delivery record must match its commit: replaying the delivery on the parent gives the recorded table. It exits non-zero on violations (4 if a fixed property changed, 1 otherwise). `csvh install` adds a **pre-commit hook**, which checks the staged tables and pending conflicts, and a **pre-push hook**, which checks the commits being pushed. Existing hooks not written by csvh are left alone with a warning. The README shows how to run `csvh check` in **CI**. CI is the safeguard that also catches clones that never ran `csvh install`.
 - **Warning on every csvh command:** if the repo has tables but `.git/config` lacks the csvh filter or drivers, csvh prints `warning: csvh drivers not installed in this clone; run 'csvh install'` to stderr and then continues.
 
 ### 11. Command reference
@@ -213,7 +228,8 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | Group | Command | Purpose |
 |---|---|---|
 | setup | `csvh init` | standalone only: create `.csvh/` with its own git repo in `.csvh/git` |
-| | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-push `check`, post-checkout/post-merge for sharded tables) |
+| | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
+| | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
 | tables | `csvh add <file> --key … [--storage file\|sharded]` | start tracking a table |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
@@ -260,8 +276,49 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 - **`.csvh/out/`** (ignored): `-o NAME` with a bare name writes to `.csvh/out/NAME`. A path containing `/` is used as given.
 - **Warning:** when `--file` or `-o` points to a file inside the work tree that is neither ignored nor a registered table, csvh prints `warning: <path> is inside the work tree and not ignored; it may get committed` (checked with `git check-ignore`), and then continues.
 
+### 13. Editions: compatibility between csvh and the repositories it works on
+csvh will change in ways that older repositories, or older copies of csvh, can't follow. Every repository therefore states which **edition** of csvh's on-disk contract it uses, and every csvh states which editions it can read and write. A mismatch is a clear error, never silent damage.
+
+**What an edition covers.** Everything csvh writes into history and expects to read back:
+
+| Part | Examples of incompatible changes |
+|---|---|
+| canonical form | dialect, encoding, quoting, column or row sort rule |
+| `tables.json` | layout, meaning of a table option, a new option older csvh must not ignore |
+| `.csvh/` layout | where delivery records, originals, shards live |
+| sharded storage | shard naming, hash function |
+| conflict file | columns of `.csvh/conflicts/<table>.csv` |
+| delivery semantics | what `check` expects when it replays a record |
+
+**Where it is stored.** In `tables.json`, as `"edition": N`. It is tracked, so every commit states its own edition, and every command already reads it. It replaces the `"format"` key there and the `"format"` key of delivery records: there is one number for the whole contract. csvh has not been in use, so the count starts over at **edition 1** (today's layout), with no aliases for earlier development formats.
+
+**When to bump it.** Whenever an older csvh would read or write the repository wrongly. Never rely on older csvh ignoring something new: `TableSpec.from_json` ignores unknown options today, so a new option that matters is a new edition. Changes that older csvh handles correctly (a new command, a new view, a new output format) don't bump it.
+
+**What csvh supports.** Each release has two constants: `EDITION`, the edition it creates and upgrades to, and `READS`, the editions it can read. `csvh --version` prints both: `csvh 0.3.0 (edition 3, reads 1-3)`. csvh keeps reading every edition it ever wrote, so old history stays readable without rewriting it.
+- **Working state** (deliveries, `add`, `rm`, `mv`, the clean filter, the merge driver, `resolve`): needs the repository's current edition to be one csvh can write. A newer edition stops with `csvh: error: .csvh/tables.json is edition 4; this csvh reads up to edition 3: upgrade csvh` (exit code 5). An older one: csvh also writes the **previous** edition (`EDITION - 1`), so a team can update csvh on every machine first and upgrade the repository later. Anything older stops with `run 'csvh upgrade'`.
+- **History** (`show`, `diff`, `log`, `trace`, `timeline`, `compare`, `check`, `delivery show`): each commit is read under the edition its own `tables.json` states. A commit whose edition isn't in `READS` stops the view with the same error.
+- **Delivery records** have no version of their own: they are in the edition of the commit whose tree holds them. `csvh upgrade` converts the records in the tree along with everything else, and `check` replays a delivery on the commit that made it, so it always reads the record in that commit's edition.
+- The clean filter never fails (see 10). On an edition it can't write, it stages the file unchanged with the warning; the pre-commit hook then refuses the commit.
+
+**Upgrading a repository.** `csvh upgrade [--dry]` converts the current branch to `EDITION` in one commit: `tables.json`, every table blob and shard, the delivery records, and anything else the edition changes. Like a delivery it needs a clean tree and no pending conflicts, and `--dry` prints what would change. History before the commit stays in the old edition. Each branch is upgraded on its own.
+- **Diff across an upgrade commit:** if the edition changed the canonical bytes, git's line diff no longer pairs rows (see 4a), so for a pair of commits in different editions csvh diffs with the streaming merge-join, reading each side in its own edition. This is the one place where the no-fallback decision of 4a is reopened.
+- **Merging across editions is refused.** A merge between commits of different editions stops and asks to upgrade the other branch first. Three guards, because git calls a merge driver only when both sides changed a file:
+  1. `tables.json` gets a merge driver of its own (`merge=csvh-registry` in `.gitattributes`, registered by `csvh install`). It merges the table entries and refuses if the editions differ. `.gitattributes` itself is merged with git's `union` driver (one independent line per table), so branches that both add a table merge without conflicts.
+  2. The table merge driver reads the editions of `HEAD` and `MERGE_HEAD` (or `REBASE_HEAD`, `CHERRY_PICK_HEAD`) and refuses if they differ.
+  3. The pre-commit hook and `csvh check` verify every table blob against the edition of its own commit, which catches what slipped past 1 and 2.
+
+**Clones: the install level.** `csvh install` writes clone-local config that history doesn't carry: the drivers and the hooks. It records `csvh.install = <level>` in `.git/config` (starting at 1) and puts the level into the hook marker (`# installed by csvh, level 1`). The level is bumped when the driver command lines or the set of hooks change. The existing warning becomes `warning: csvh drivers outdated in this clone; run 'csvh install'` when the recorded level is lower than the running csvh's. A higher level is an error: the clone was set up by a newer csvh.
+
+**Rollout of a new edition:** 1. Install the new csvh everywhere, CI included. 2. Run `csvh upgrade` on each branch that is still in use, and push. 3. Merge as usual. CI that still runs an old csvh fails on the upgraded branch with the "upgrade csvh" error, which is the intended signal.
+
+**Visibility.** `csvh status` and `csvh tables --format json` show the repository's edition. `csvh check` reports the edition of each commit it checked when the range crosses an upgrade.
+
+**Tests.** A frozen fixture repository per edition (a tarball under `tests/fixtures/`, created once by the release that introduced the edition) on which every history view and `check` must keep working; tests that an edition newer than `EDITION` is refused by every command, driver and hook; and `upgrade` round trips: `show` before and after gives the same rows.
+
+**First step (edition 1, no upgrade yet):** replace the `format` key of `tables.json` by `"edition": 1` and drop the one in delivery records, add `EDITION`/`READS`, the version output, the "upgrade csvh" error with its exit code, the install level and its warning, the `tables.json` merge driver, and the fixture for edition 1. `csvh upgrade` and the cross-edition diff come with the first real edition change.
+
 ## Phases
-1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), merge3, and the layer test. Pure library, fully unit-tested.
+1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), the 3-way merge, and the layer test. Pure library, fully unit-tested.
 2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
 4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), `.csvh/inbox/` and the not-ignored warning, delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.
@@ -276,5 +333,7 @@ To compare with another repository, first run `git fetch <url> <branch>:refs/rem
 
 ## Open questions
 None at the moment.
+
+**Settled: editions (13).** A newer csvh also writes the previous edition, and it reads every edition it ever wrote. The count starts at edition 1, because csvh hasn't been in use: no compatibility with the development formats (`"format": 2` in `tables.json`, `"format": 1` in delivery records).
 
 **Settled: no migration from v1.** v1 was never released, so v2 doesn't read v1's bare `.csvh` repos. `csvh init` / `csvh add` stop with a clear error if `.csvh/HEAD` exists (a v1 repo); the fix is to remove it and add the tables again.

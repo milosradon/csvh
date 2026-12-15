@@ -1,0 +1,172 @@
+"""Output: destinations (stdout, pager, -o), formats and colour."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import IO
+
+from .. import gitx
+from ..algebra import DELETE, INSERT, Row, RowChange, Schema, rows_diff_to_changeset
+from ..csvio import write_csv
+from ..domain import DomainError, Repo
+
+COLORS = {"+": "\033[32m", "-": "\033[31m", "~": "\033[33m"}
+RESET = "\033[0m"
+
+
+def warn(msg: str) -> None:
+    print(f"warning: {msg}", file=sys.stderr)
+
+
+def warn_if_unignored(repo: Repo | None, path: Path) -> None:
+    """Warn about user files inside the work tree that git could pick up."""
+    if repo is None:
+        return
+    try:
+        rel = path.resolve().relative_to(repo.root).as_posix()
+    except ValueError:
+        return                                        # outside the work tree
+    if (repo.registry().by_path(rel) or gitx.repo_ignores(repo.git, path)
+            or gitx.index_has(repo.git, rel)):
+        return
+    warn(f"{rel} is inside the work tree and not ignored; it may get committed")
+
+
+def output_path(repo: Repo | None, name: str) -> Path:
+    """``-o NAME``: a bare name goes to .csvh/out/, a path is used as given."""
+    if "/" not in name and repo is not None:
+        out = repo.csvh_dir / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        return out / name
+    return Path(name)
+
+
+def input_path(repo: Repo | None, name: str) -> Path:
+    """``--file NAME``: as given, else a bare name is looked up in .csvh/inbox/."""
+    p = Path(name)
+    if p.exists():
+        warn_if_unignored(repo, p)
+        return p
+    if "/" not in name and repo is not None and (repo.csvh_dir / "inbox" / name).exists():
+        return repo.csvh_dir / "inbox" / name
+    raise DomainError(f"no such file: {name}"
+                      + (" (also not in .csvh/inbox/)" if "/" not in name else ""))
+
+
+class Sink:
+    """Where a command writes: a file, the pager or stdout."""
+
+    def __init__(self, stream: IO[str], tty: bool, color: bool):
+        self.stream, self.tty, self.color = stream, tty, color
+
+    def line(self, text: str = "") -> None:
+        self.stream.write(text + "\n")
+
+    def paint(self, mark: str, text: str) -> str:
+        return f"{COLORS[mark]}{text}{RESET}" if self.color and mark in COLORS else text
+
+
+@contextlib.contextmanager
+def open_sink(repo: Repo | None, out: str | None, pager: bool, color: str) -> Iterator[Sink]:
+    if out:
+        path = output_path(repo, out)
+        warn_if_unignored(repo, path)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            yield Sink(f, False, color == "always")
+        return
+    tty = sys.stdout.isatty()
+    use_color = color == "always" or (color == "auto" and tty)
+    cmd = _pager_command(repo) if (pager and tty) else None
+    if not cmd:
+        yield Sink(sys.stdout, tty, use_color)
+        return
+    env = dict(os.environ)
+    env.setdefault("LESS", "FRX")
+    env.setdefault("LV", "-c")
+    proc = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env,
+                            encoding="utf-8", newline="")
+    assert proc.stdin
+    try:
+        yield Sink(proc.stdin, True, use_color)
+    except BrokenPipeError:
+        pass
+    finally:
+        with contextlib.suppress(BrokenPipeError):
+            proc.stdin.close()
+        proc.wait()
+
+
+def _pager_command(repo: Repo | None) -> str | None:
+    try:
+        cmd = gitx.git_var(repo.git, "GIT_PAGER") if repo else os.environ.get("PAGER", "less")
+    except Exception:
+        cmd = "less"
+    return None if cmd in ("", "cat") else cmd
+
+
+# ---- formats ----------------------------------------------------------------------
+
+def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: str) -> None:
+    if fmt == "csv":
+        write_csv(sink.stream, header, rows)
+    elif fmt == "json":
+        sink.stream.write("[")
+        for i, r in enumerate(rows):
+            sink.stream.write(("," if i else "") + "\n  " +
+                              json.dumps(dict(zip(header, r)), ensure_ascii=False))
+        sink.stream.write("\n]\n")
+    else:                                        # table / text: aligned columns
+        rows = list(rows)
+        widths = [max([len(h)] + [len(r[i]) for r in rows]) for i, h in enumerate(header)]
+        sink.line("  ".join(h.ljust(w) for h, w in zip(header, widths)).rstrip())
+        sink.line("  ".join("-" * w for w in widths))
+        for r in rows:
+            sink.line("  ".join(v.ljust(w) for v, w in zip(r, widths)).rstrip())
+
+
+def _q(v: str) -> str:
+    return repr(v) if (v == "" or v != v.strip() or "," in v or "'" in v) else v
+
+
+def change_text(schema: Schema, c: RowChange) -> tuple[str, str]:
+    """(mark, text) for one change."""
+    if c.op == INSERT or c.op == DELETE:
+        row = c.new if c.op == INSERT else c.old
+        mark = "+" if c.op == INSERT else "-"
+        if not schema.keyed:
+            return mark, ", ".join(f"{k}={_q(v)}" for k, v in zip(schema.columns, row))
+        rest = [(k, v) for k, v in zip(schema.columns, row) if k not in schema.key]
+        return mark, (schema.key_desc(c.key) + "  " +
+                      ", ".join(f"{k}={_q(v)}" for k, v in rest)).rstrip()
+    cells = "; ".join(f"{k}: {_q(o)} -> {_q(n)}" for k, o, n in c.cells(schema))
+    return "~", f"{schema.key_desc(c.key)}  {cells}"
+
+
+def change_json(schema: Schema, c: RowChange) -> dict:
+    d = {"op": c.op, "key": dict(zip(schema.key, c.key)),
+         "old": dict(zip(schema.columns, c.old)) if c.old else None,
+         "new": dict(zip(schema.columns, c.new)) if c.new else None}
+    if c.old and c.new:
+        d["cells"] = [{"column": k, "old": o, "new": n} for k, o, n in c.cells(schema)]
+    return d
+
+
+def write_changes(sink: Sink, schema: Schema, changes: list[RowChange], fmt: str,
+                  indent: str = "") -> None:
+    if fmt == "csv":
+        header, rows = rows_diff_to_changeset(schema, changes)
+        write_csv(sink.stream, header, rows)
+    elif fmt == "json":
+        json.dump([change_json(schema, c) for c in changes], sink.stream, indent=2,
+                  ensure_ascii=False)
+        sink.line()
+    else:
+        for c in changes:
+            mark, text = change_text(schema, c)
+            sink.line(indent + sink.paint(mark, f"{mark} {text}"))

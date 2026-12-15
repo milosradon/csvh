@@ -1,0 +1,13 @@
+{
+  "name": "csvh",
+  "owner": {
+    "name": "Milos Radonjic"
+  },
+  "plugins": [
+    {
+      "name": "csvh",
+      "source": "./plugin",
+      "description": "Teaches agents to work with csvh: historized csv tables on top of git."
+    }
+  ]
+}

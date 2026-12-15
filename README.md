@@ -1,8 +1,20 @@
 # csvh
-Historized csv tables
+Historized csv tables on top of git
 
-csvh keeps the commit history of a csv table on top of git. Two versions of a
-table count as identical if they differ only in **row order** or **column order**.
+csvh keeps the history of csv tables in git, and treats them as **tables**,
+not text:
+
+- Two versions count as identical if they differ only in **row order** or
+  **column order**. Sorting the file in a spreadsheet is not a change.
+- Diffs, merges and history are about **rows and cells**, matched by a key:
+  `~ sku=B-200  price: 0.40 -> 0.42`.
+- Incoming files from suppliers or other systems are applied as
+  **deliveries**: one commit each, with a record of what was delivered and
+  where it came from.
+
+csvh works inside an ordinary git repository, next to your other files.
+Branches, merges, push and pull are plain git. Tables that don't live in a
+git repository get a standalone repository instead.
 
 ## Install
 
@@ -12,48 +24,111 @@ pip install -e .
 
 Requires Python ≥ 3.10 and `git` on the PATH.
 
-## Usage
+## Quick start
 
 ```
-csvh init people.csv --key id            # start tracking (key columns optional)
-csvh init new.csv --key id --columns id,name   # create a new, empty table
+cd my-repo                               # any git repository
+csvh install                             # once per clone: git drivers and hooks
+csvh add data/prices.csv --key sku       # start tracking a table (one commit)
 
-csvh insert id=3 name=Carol              # fails if key 3 exists
-csvh append id=4 name=Dan                # no key check (checked at commit)
-csvh append --from more.csv              # bulk append, columns matched by name
-csvh update id=3 name=Caroline           # key must exist; sets only given columns
-csvh upsert id=5 name=Eve                # update or insert
-csvh delete id=4                         # delete by key
-csvh status
-csvh commit -m "add Carol"               # or pass -m to any row op to commit at once
+# edit by hand, then:
+csvh status                              # changed rows, per table
+csvh diff                                # ~ sku=B-200  price: 0.40 -> 0.42
+git commit -am "Bolt price correction"
 
-csvh log [REV]
-csvh diff [REV [REV]]                    # default: HEAD vs working table
-csvh branch [NAME [START]]
-csvh switch [-c] NAME [--force]
-csvh checkout REV [--force]              # write the table at REV to the working file
-csvh compare REV_A REV_B [--repo PATH]   # compare two histories by content
+# or apply a delivered file as one commit:
+csvh upsert --file week10.csv --dry      # check and show the effect
+csvh upsert --file week10.csv --label supplier-x
+
+csvh log --changes                       # history with row changes
+csvh show --at 2026-03-10                # the table at a date
 ```
 
-Row operations edit the working csv file in place and keep its physical row
-and column order. `checkout` and `switch` write the table in canonical order.
+csv files use `;` as the separator and UTF-8. Cell values can't contain
+newlines.
+
+## Examples
+
+- [Example 1](docs/example-1.md): a price list fed by supplier deliveries.
+  Covers setup, hand edits, every kind of delivery, and all the history views.
+- [Example 2](docs/example-2.md): branches, merging by key, resolving
+  conflicts, comparing histories, fresh clones, and standalone mode.
+
+## Commands
+
+Commands that act on one table take `-t/--table`, which defaults to the only
+table. Views print to stdout. They take `--format text|csv|json|table` where
+it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
+
+| Group | Command | Purpose |
+|---|---|---|
+| setup | `csvh install` | once per clone: filter, diff and merge drivers, pre-commit and pre-push hooks |
+| | `csvh init` | create a standalone repository (outside any git repository) |
+| | `csvh git <args>` | run git on the standalone repository |
+| tables | `csvh add FILE --key COLS` | start tracking a csv file as a table |
+| | `csvh rm`, `csvh mv NEWPATH` | stop tracking a table, move its file |
+| | `csvh tables` | list tables with path, key and storage |
+| deliveries | `csvh insert\|update\|upsert\|delete --file F` | change set with one operation (`append` = `insert`) |
+| | `csvh apply --file F` | change set with an `_op` column per row |
+| | `csvh snapshot --file F` | replace the whole table |
+| | `csvh delivery show ID` | rebuild a delivered change set |
+| working file | `csvh status` | per table: clean, changed, or pending conflicts |
+| history | `csvh log [REV…] [--changes]` | commits that changed the table, with row counts |
+| | `csvh show [REV \| --at DATE]` | the table at a state |
+| | `csvh diff [A [B]] [--summary]` | row changes between states, or HEAD vs the working file |
+| | `csvh trace --file KEYS.csv` | the history of particular rows |
+| | `csvh timeline` | the whole history as one table of row versions |
+| | `csvh compare A B` | compare two histories by content |
+| | `csvh check [A..B]` | validate the committed history |
+| merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
+
+The delivery commands share `--dry [--summary]` (show the effect, write
+nothing), `--label` (the source, kept in the delivery record) and `-m` (the
+commit message). A bare `--file` name that isn't in the current directory is
+looked up in `.csvh/inbox/`.
 
 ## How it works
 
-- The history lives in `.csvh/` next to the table. It is a bare git
-  repository that csvh drives through git plumbing.
-- Each commit stores `table.csv` in canonical form: columns sorted by name and
-  rows sorted lexicographically. Equal tables therefore have the same blob id.
-  `meta.json` holds the key columns.
-- If the table is inside a git repository, `csvh init` adds `.csvh/` to that
-  repository's top-level `.gitignore`, so the table itself can still be tracked.
-- `compare` lines up the first-parent histories by content. It reports the
-  shared prefix, where the histories diverge, and table states reached on both
-  sides after divergence. `--repo` fetches another csvh repository so its
-  history can be compared too.
+- **Git does the storage.** `csvh add` adds a line to `.gitattributes` that
+  routes the table through three git drivers, which `csvh install` registers:
+  - a **clean filter** stores the table in canonical form: columns sorted by
+    name, rows sorted by key. Reordering the working file therefore changes
+    nothing for git.
+  - a **diff driver** shows row changes in `git diff`.
+  - a **merge driver** merges by key, cell by cell. A real conflict leaves a
+    valid table plus a conflict file to fill in, instead of conflict markers.
+- **`.csvh/`** at the root of the work tree is tracked. It holds
+  `tables.json` (name → path, key, columns) and the delivery records in
+  `.csvh/deliveries/<table>/`. Its folders `inbox/`, `out/`, `conflicts/` and
+  (standalone only) `git/` are ignored, so files you receive or export there
+  are never committed by accident.
+- **Fixed per table:** name, key columns, column set and storage mode. They
+  define how history is compared, so changing them is an error for now.
+- **Guarding the history:** git can't force a clone to run `csvh install`.
+  The hooks check what you commit and push, and `csvh check` validates a
+  range of history: canonical tables, columns, unique keys, and delivery
+  records that replay exactly. Run `csvh check` in CI to catch commits from
+  clones without csvh.
+
+The full design is in [docs/plan.md](docs/plan.md). Sharded storage for very
+large tables is planned but not implemented yet.
+
+## For coding agents
+
+`plugin/` is a Claude Code plugin with a skill that teaches agents to use
+csvh: setup, deliveries, the history views and merge conflicts, plus rules
+like dry-running every delivery and keeping scratch files in `.csvh/inbox/`.
+Install it from this repository:
+
+```
+/plugin marketplace add <path or git url of this repository>
+/plugin install csvh@csvh
+```
+
+`tests/test_plugin.py` checks that every csvh command is covered by it.
 
 ## Development
 
 ```
-pytest -q
+uv run pytest -q
 ```

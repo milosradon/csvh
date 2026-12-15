@@ -1,0 +1,9 @@
+{
+  "name": "csvh",
+  "version": "0.1.0",
+  "description": "Teaches agents to work with csvh: historized csv tables on top of git (deliveries, row diffs, history views, merging by key).",
+  "author": {
+    "name": "Milos Radonjic"
+  },
+  "keywords": ["csv", "git", "history", "tables"]
+}

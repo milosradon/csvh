@@ -1,0 +1,21 @@
+"""L2g git adapter: run git for one repository. No knowledge of tables.
+
+Use it as a namespace: ``gitx.rev_head(repo)``, ``gitx.git_log(repo, ...)``. ``GitRepo``
+is immutable configuration and the functions are stateless; ``ObjectReader``
+is the only stateful object (persistent ``git cat-file`` processes).
+"""
+
+from .errors import GitError
+from .git import (ZERO, GitHunk, GitRepo, LogEntry, ObjectReader, diff_hunks, diff_parse_unified,
+                  git_add, git_commit_only, git_config_get, git_config_set, git_log,
+                  git_merge_file, git_mv, git_var, hist_added_paths, hist_adding_commit,
+                  index_blob_id, index_has, index_is_unmerged, repo_busy, repo_ignores, repo_path,
+                  repo_toplevel, rev_before, rev_head, rev_resolve, run, run_attached, run_text,
+                  tree_paths)
+
+__all__ = ["ZERO", "GitError", "GitHunk", "GitRepo", "LogEntry", "ObjectReader", "diff_hunks",
+           "diff_parse_unified", "git_add", "git_commit_only", "git_config_get", "git_config_set",
+           "git_log", "git_merge_file", "git_mv", "git_var", "hist_added_paths",
+           "hist_adding_commit", "index_blob_id", "index_has", "index_is_unmerged", "repo_busy",
+           "repo_ignores", "repo_path", "repo_toplevel", "rev_before", "rev_head", "rev_resolve",
+           "run", "run_attached", "run_text", "tree_paths"]
