@@ -129,7 +129,7 @@ The row commands reject a file with an `_op` column; mixed operations belong in 
 **A delivery record instead of a stored copy.** Every delivered change set is fully determined by the table state of its own commit plus a small delivery record:
 - **Change-set delivery:** the delivered rows equal the resulting table restricted to the delivery's keys and columns. The record stores the command (`apply` or the row operation), the column list, the key set (`all`, or a `.keys.csv`), the `_op` per key where it varies, and the deleted keys.
 - **Snapshot delivery:** the resulting table *is* the delivered file. The record stores only `snapshot`; the deleted keys follow from the parent commit.
-- **Always:** provenance, i.e. the hash of the original bytes, file name, delivery time, and an optional label.
+- **Always:** provenance, i.e. the hash of the original bytes, file name, delivery time, an optional label, and the encoding when it isn't UTF-8 (see 5b).
 
 A full copy delivered as an upsert or a snapshot costs only the delivery record. `csvh delivery show <id>` rebuilds the delivered change set from the commit that applied it. `keep_originals = true` also stores the original bytes, for strict audits.
 
@@ -149,6 +149,24 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 **Effective change sets are exact.** `_op` is `insert`, `update` or `delete`, never `upsert`. Inserted and updated keys carry their full new row (a csv can't mark single cells as unchanged), and deleted keys carry only the key. Applying it with `csvh apply` on the start state reproduces the end state, and the strict checks catch a wrong start state. The net change over a range is simply the diff between its end states, so no separate squash command is needed.
 
 **`trace` and `timeline` walk the first-parent history** with one merge-join per commit over key-sorted states. Commits whose content id didn't change are skipped, and with sharded storage only the changed shards are read. A commit that removes the table file ends all its row versions. Merge commits are never deliveries, even when the merged branch added delivery records. The extra columns start with `_`; a table that already has one of these columns can't have a timeline.
+
+### 5b. Encoding of incoming files
+csvh stores and writes UTF-8 only: the canonical form, conflict files, views and `-o` files. Files that come from outside may be in another encoding, typically cp1252 or Latin-1 from Windows exports. Converting them by hand loses provenance, because the delivery record would hash the converted file instead of the one that arrived. So every command that reads a file the user supplies takes **`--encoding ENC`**, which decodes the file on input. The encoding never reaches history: rows are stored in UTF-8, as always.
+
+- **Where:** `apply`, the row commands, `snapshot`, `add` and `trace --file`. Commands that only read files csvh wrote (`resolve`, the drivers, the clean filter) don't take it.
+- **Values:** any codec name Python knows (`cp1252`, `latin-1`, `iso8859-15`, `utf-16`, …). An unknown name is a usage error (exit code 2). Names are normalized with `codecs.lookup`, so `latin1`, `latin-1` and `ISO-8859-1` are the same. The default is `utf-8`, which accepts a leading BOM as today.
+- **No guessing.** Without `--encoding`, a file that isn't valid UTF-8 is an error that names the position and the fix: `supplier.csv: not valid UTF-8 at byte 1234 (line 57); pass --encoding, e.g. --encoding cp1252`. csvh never detects encodings automatically, because cp1252, Latin-1 and Latin-9 can't be told apart reliably.
+- **Warnings against a wrong choice.** Single-byte encodings decode any bytes, so a wrong `--encoding` gives mojibake instead of an error. csvh warns, and still continues, in two cases:
+  - The file is valid UTF-8 and contains non-ASCII bytes: `warning: supplier.csv is valid UTF-8; --encoding cp1252 is probably wrong`.
+  - With `latin-1`, the file contains bytes 0x80–0x9F. They are control characters in Latin-1 but `€`, `‚`, `"` and similar in cp1252: `warning: supplier.csv has bytes 0x80-0x9F, which latin-1 decodes as control characters; did you mean --encoding cp1252?`.
+  - `--dry` shows the decoded values, so a delivery can be checked before it is committed.
+- **Provenance.** The delivery record hashes the bytes as they arrived, not their UTF-8 form. `keep_originals` stores those original bytes, so `check` verifies the true original against the recorded hash. The record gets an optional `"encoding"` field in its provenance, written only when the encoding isn't `utf-8`. Older csvh ignores the field and still rebuilds and checks the delivery correctly, because `delivery show` and `check` work from the committed table state and never re-decode the file. So the field needs no new edition (see 13).
+- **`add --encoding`.** A tracked table's working file must be UTF-8, because the clean filter, `status` and the deliveries read it. So `add --encoding ENC` rewrites the working file in place in UTF-8 and canonical form before tracking it. The original bytes are kept in `.csvh/inbox/applied/<file name>` (ignored), and the message says so: `converted products.csv from cp1252 to UTF-8; original kept in .csvh/inbox/applied/products.csv`. Without `--encoding`, `add` on a non-UTF-8 file fails with the same error as a delivery.
+- **Not planned for now:** a per-table default encoding in `tables.json`. It is a new option that changes how files are read, so it would need a new edition (see 13), and typing `--encoding` with each delivery is enough for now.
+
+**Layers.** `csvio` decodes: `read_csv_bytes`, `read_csv_path` and a new `decode(data, encoding, source)` take the encoding, raise `CsvFormatError` with byte offset and line, and return the warnings described above. `domain.deliveries.prepare` passes the encoding through, uses `csvio.decode` instead of its own `_decode`, and puts it into `Provenance`. `workflows` and `entry` add the option and print the warnings. `algebra.Provenance` gets `encoding: str = "utf-8"`, and its json leaves out the default.
+
+**Tests:** a cp1252 fixture with `ä`, `é`, `ß` and `€`, delivered with `--encoding cp1252`, gives the right UTF-8 rows, and the record holds the hash of the cp1252 bytes and `"encoding": "cp1252"`; with `keep_originals`, `check` passes on the stored cp1252 bytes. The same file without `--encoding` fails with the byte and line. Both warnings fire. `add --encoding` rewrites the file and keeps the original in `.csvh/inbox/applied/`. A record without `encoding` still reads as `utf-8`.
 
 ### 6. Per-table options (`tables.json`)
 | Option | Values (default first) |
@@ -230,11 +248,11 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | setup | `csvh init` | standalone only: create `.csvh/` with its own git repo in `.csvh/git` |
 | | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
 | | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
-| tables | `csvh add <file> --key … [--storage file\|sharded]` | start tracking a table |
+| tables | `csvh add <file> --key … [--storage file\|sharded] [--encoding ENC]` | start tracking a table; `--encoding` converts the working file to UTF-8 (see 5b) |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
-| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m]` | change set with `_op` per row; one commit |
+| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m] [--encoding ENC]` | change set with `_op` per row; one commit |
 | | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | change set with one fixed operation; `append` is an alias of `insert` |
 | | `csvh snapshot -t T --file F [same options]` | replace the whole table |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
@@ -244,7 +262,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh log -t T [A..B] [--changes]` | commits: deliveries and hand edits, with row counts |
 | | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | difference between states; `git diff` shows the text form through the driver |
 | | `csvh delivery show <id>` | rebuild a delivered change set |
-| | `csvh trace -t T --file keys.csv [A..B]` | history of the given rows |
+| | `csvh trace -t T --file keys.csv [A..B] [--encoding ENC]` | history of the given rows |
 | | `csvh timeline -t T [A..B]` | whole history as one csv of row versions |
 | | `csvh compare -t T A B` | compare two histories, see below |
 | | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, delivery records replay correctly |
@@ -325,6 +343,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 5. **Merge driver:** 3-way merge by key, with a conflict format.
 6. **Sharded storage**: shards, `stage`, `checkout`, and the hooks.
 7. Update CLAUDE.md and README.
+8. **Input encodings** (5b): `--encoding` for deliveries, `add` and `trace`, the warnings, the `encoding` field in provenance; then update the plugin's `references/transforming.md` to use `--encoding` instead of converting the file.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
