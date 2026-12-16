@@ -451,6 +451,11 @@ def obj_commit_read(repo: GitRepo, rev: str) -> CommitInfo:
     return CommitInfo(sha, tree, tuple(parents), author, committer, message, tuple(extra))
 
 
+def obj_blob_id(repo: GitRepo, data: bytes) -> str:
+    """The id bytes would have as a blob, without storing them."""
+    return run(repo, "hash-object", "--stdin", input=data).stdout.decode().strip()
+
+
 def obj_blob_write(repo: GitRepo, data: bytes) -> str:
     """Store bytes as a blob (no filters) and return its id."""
     return run(repo, "hash-object", "-w", "--stdin", input=data).stdout.decode().strip()

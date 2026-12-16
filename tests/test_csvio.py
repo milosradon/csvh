@@ -2,7 +2,7 @@ import io
 
 import pytest
 
-from csvh.csvio import (CsvFormatError, format_line, parse_line, read_csv, read_csv_bytes,
+from csvh.csvio import (CsvFormatError, read_header, format_line, parse_line, read_csv, read_csv_bytes,
                         read_csv_path, to_bytes)
 
 
@@ -66,3 +66,17 @@ def test_read_path(tmp_path):
     with pytest.raises(CsvFormatError, match="not found"):
         with read_csv_path(tmp_path / "missing.csv"):
             pass
+
+
+def test_read_header_decodes_only_the_first_line(tmp_path):
+    p = tmp_path / "x.csv"
+    p.write_bytes("id;name\n1;Müller\n".encode("cp1252"))   # invalid UTF-8 after the header
+    assert read_header(p) == ("id", "name")
+    p.write_bytes("id;Präis\r\n1;x\r\n".encode("cp1252"))
+    assert read_header(p, "cp1252") == ("id", "Präis")
+    with pytest.raises(CsvFormatError, match="header is not valid utf-8"):
+        read_header(p)
+    p.write_bytes("id;ä\n1;2\n".encode("utf-16"))
+    assert read_header(p, "utf-16") == ("id", "ä")
+    p.write_bytes("\ufeffa;b".encode())
+    assert read_header(p) == ("a", "b")

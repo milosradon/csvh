@@ -12,7 +12,7 @@ from ..algebra import (PLAN_COLUMNS, Key, Row, RowChange, Summary, history_timel
                        history_versions, rows_diff_summarize)
 from ..csvio import UTF8, decode, parse_line, read_csv
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
-                      diff, diff_blobs, export_plan, read_blob, state_at, steps, table_history)
+                      diff, diff_blobs, empty_id, export_plan, read_blob, state_at, steps, table_history)
 
 
 @dataclass
@@ -74,6 +74,7 @@ class LogItem:
     summary: Summary | None
     changes: list[RowChange] | None
     error: str = ""
+    kind: str = "edit"          # delivery, create or edit (TableState.kind)
 
 
 def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False
@@ -81,13 +82,16 @@ def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = Fals
     """Commits that changed the table, newest first."""
     spec = repo.registry().select(name)
     items = []
+    empty = empty_id(repo, spec)
     for s in table_history(repo, spec.name, revs):
         try:
             ch = diff_blobs(repo, spec.schema, s.parent_blob, s.blob, s.path)
         except CsvhError as e:
-            items.append(LogItem(s, None, None, f"invalid content ({e}); see 'csvh check'"))
+            items.append(LogItem(s, None, None, f"invalid content ({e}); see 'csvh check'",
+                                 s.kind(empty)))
             continue
-        items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None))
+        items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None,
+                             kind=s.kind(empty)))
     return spec, list(reversed(items))
 
 

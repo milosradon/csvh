@@ -73,7 +73,8 @@ def test_delivery_with_encoding(repo, run):
     assert code == 0, err
     assert git("show", "HEAD:data/people.csv", cwd=repo).stdout == \
         "age;id;name\n10;1;Müller €\n20;2;b\n;3;Straße\n"
-    [rec] = (repo / ".csvh/deliveries/people").glob("*.json")
+    added = git("show", "--name-only", "--format=", "HEAD", cwd=repo).stdout.split()
+    [rec] = [repo / f for f in added if f.endswith(".json")]
     prov = json.loads(rec.read_text())["provenance"]
     assert prov["encoding"] == "cp1252"
     assert prov["sha256"] == hashlib.sha256((repo / "d.csv").read_bytes()).hexdigest()
@@ -93,44 +94,33 @@ def test_keep_originals_stores_the_bytes_as_delivered(tmp_path, run, monkeypatch
     work = tmp_path / "w"
     work.mkdir()
     git("init", "-q", "-b", "main", cwd=work)
-    (work / "t.csv").write_text("id;v\n1;a\n")
     monkeypatch.chdir(work)
-    assert run("add", "t.csv", "--key", "id", "--keep-originals")[0] == 0
+    assert run("create", "t.csv", "--key", "id", "--columns", "id,v", "--keep-originals")[0] == 0
     raw = "id;v\n1;Café €\n".encode("cp1252")
     (work / "d.csv").write_bytes(raw)
     assert run("upsert", "--file", "d.csv", "--encoding", "cp1252")[0] == 0
-    orig = next((work / ".csvh/originals/t").glob("*.csv"))
+    [orig] = (work / ".csvh/originals/t").glob("*.csv")
     assert orig.read_bytes() == raw
     assert run("check")[0] == 0
 
 
-def test_add_converts_and_keeps_the_original(tmp_path, run, monkeypatch):
+def test_first_delivery_of_a_cp1252_extract(tmp_path, run, monkeypatch):
     work = tmp_path / "w"
     work.mkdir()
     git("init", "-q", "-b", "main", cwd=work)
-    (work / "t.csv").write_bytes(CP1252)
+    (work / "ex.csv").write_bytes(CP1252)
     monkeypatch.chdir(work)
-    code, _, err = run("add", "t.csv", "--key", "id")
+    assert run("create", "t.csv", "--key", "id", "--like", "ex.csv")[0] == 0   # ASCII header
+    code, _, err = run("snapshot", "--file", "ex.csv")
     assert code == 1 and "not valid UTF-8 at byte" in err
-    assert (work / "t.csv").read_bytes() == CP1252                     # untouched
-    code, out, err = run("add", "t.csv", "--key", "id", "--encoding", "cp1252")
-    assert code == 0, err
-    assert "converted t.csv from cp1252 to UTF-8" in out
+    assert run("snapshot", "--file", "ex.csv", "--encoding", "cp1252")[0] == 0
     assert (work / "t.csv").read_text("utf-8") == CP1252.decode("cp1252")
-    assert (work / ".csvh/inbox/applied/t.csv").read_bytes() == CP1252
-    assert git("status", "--porcelain", cwd=work).stdout == ""
-
-
-def test_add_failure_restores_the_original(tmp_path, run, monkeypatch):
-    work = tmp_path / "w"
-    work.mkdir()
-    git("init", "-q", "-b", "main", cwd=work)
-    (work / "t.csv").write_bytes(CP1252)
-    monkeypatch.chdir(work)
-    code, _, err = run("add", "t.csv", "--key", "nokey", "--encoding", "cp1252")
-    assert code == 1 and "key column(s) not in" in err
-    assert (work / "t.csv").read_bytes() == CP1252
-    assert not (work / "t.csv.csvh-utf8").exists()
+    assert (work / "ex.csv").read_bytes() == CP1252                    # left as it arrived
+    added = git("show", "--name-only", "--format=", "HEAD", cwd=work).stdout.split()
+    [rec] = [work / f for f in added if f.endswith(".json")]
+    prov = json.loads(rec.read_text())["provenance"]
+    assert prov["encoding"] == "cp1252" and prov["sha256"] == hashlib.sha256(CP1252).hexdigest()
+    assert run("check")[0] == 0
 
 
 def test_trace_keys_file_with_encoding(repo, run):

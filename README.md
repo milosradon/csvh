@@ -29,7 +29,8 @@ Requires Python ≥ 3.10 and `git` on the PATH.
 ```
 cd my-repo                               # any git repository
 csvh install                             # once per clone: git drivers and hooks
-csvh add data/prices.csv --key sku       # start tracking a table (one commit)
+csvh create data/prices.csv --key sku --like export.csv   # an empty table
+csvh snapshot --file export.csv          # its first rows: a delivery, one commit
 
 # edit by hand, then:
 csvh status                              # changed rows, per table
@@ -67,7 +68,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | setup | `csvh install` | once per clone: filter, diff and merge drivers, pre-commit and pre-push hooks |
 | | `csvh init` | set up csvh: in a git repository prepare `.csvh/` and its inbox; elsewhere create a standalone repository |
 | | `csvh git <args>` | run git on the standalone repository |
-| tables | `csvh add FILE --key COLS` | start tracking a csv file as a table |
+| tables | `csvh create FILE --key COLS --columns C,… \| --like F` | define an empty table; deliveries fill it |
 | | `csvh rm`, `csvh mv NEWPATH` | stop tracking a table, move its file |
 | | `csvh tables` | list tables with path, key and storage |
 | deliveries | `csvh insert\|update\|upsert\|delete --file F` | change set with one operation (`append` = `insert`) |
@@ -89,13 +90,12 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 
 The delivery commands share `--dry [--summary]` (show the effect, write
 nothing), `--label` (the source, kept in the delivery record), `--date` (the
-date the data is from, for building a history from old extracts; `add` takes
-it too) and `-m` (the commit message). A bare `--file` name that isn't in the current directory is
+date the data is from, for building a history from old extracts) and `-m` (the commit message). A bare `--file` name that isn't in the current directory is
 looked up in `.csvh/inbox/`.
 
 ## How it works
 
-- **Git does the storage.** `csvh add` adds a line to `.gitattributes` that
+- **Git does the storage.** `csvh create` adds a line to `.gitattributes` that
   routes the table through three git drivers, which `csvh install` registers:
   - a **clean filter** stores the table in canonical form: columns sorted by
     name, rows sorted by key. Reordering the working file therefore changes

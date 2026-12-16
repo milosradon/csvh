@@ -58,7 +58,7 @@ If there is no `.git` but there is `.csvh/git`, the repository is
    tree.
 3. **Never hand-edit csvh's metadata**: `.csvh/tables.json`,
    `.csvh/deliveries/`, `.gitattributes` lines with `filter=csvh`. Use the
-   commands (`add`, `rm`, `mv`, deliveries).
+   commands (`create`, `rm`, `mv`, deliveries).
 4. **Read machine output, not text output.** Views take
    `--format csv|json` (see each command's `--help`); parse those instead of
    the aligned text. Pass `--no-pager` (a global option, before the command)
@@ -189,13 +189,20 @@ Details: [references/merging.md](references/merging.md).
 
 ```
 csvh install                             # once per clone (inside a git repo)
-csvh add data/prices.csv --key sku -m "Track the price list"
-csvh add data/stock.csv --key site,sku   # composite key, comma separated
+csvh create data/prices.csv --key sku --like export.csv -m "Track the price list"
+csvh snapshot -t prices --file export.csv   # the first rows are a delivery too
+csvh create data/stock.csv --key site,sku --columns site,sku,qty   # composite key
 ```
 
 `csvh init` sets up a repository before its first table: inside git it
 creates `.csvh/` with the ignored `.csvh/inbox/` and runs `csvh install`;
-outside any git repository it creates a standalone one. Then `csvh add`. Choose the key with care: it can't be changed later, must be
+outside any git repository it creates a standalone one. Then `csvh create`
+defines the table: its file (which must not exist yet), key and columns,
+given with `--columns` or taken from the header of `--like FILE` (with
+`--encoding` if needed). It commits an empty table; all rows arrive by
+deliveries, the first one included, so every state has a delivery record.
+To put an existing csv under csvh, move it away, create the table at its
+path and deliver the file with `csvh snapshot`. Choose the key with care: it can't be changed later, must be
 unique per row, and decides how rows are matched in diffs, deliveries and
 merges. `--keep-originals` also commits the original bytes of every delivered
 file. `csvh rm` stops tracking a table, `csvh mv NEWPATH` moves its file.

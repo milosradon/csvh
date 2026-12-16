@@ -26,13 +26,13 @@ from pathlib import Path
 
 from .. import CsvhError, gitx
 from ..algebra import (DeliveryRecord, DeliveryReplay, PlanEntry, Provenance, ReplayError, Row,
-                       Summary, date_utc, delivery_name, delivery_rebuild,
+                       Summary, date_format, date_utc, delivery_name, delivery_rebuild,
                        delivery_snapshot_record, plan_keep, replay_edit, rows_diff)
 from ..csvio import UTF8, to_bytes
 from ..gitx import Ident, LogEntry
 from .deliveries import DeliveryRef, load_record, read_snapshot, record_bytes
 from .errors import DomainError
-from .history import read_blob, record_dir
+from .history import read_blob, record_dir, table_history
 from .plan import plan_history
 from .registry import TableSpec
 from .repo import ORIGINALS, Repo
@@ -118,7 +118,8 @@ class _Engine:
     # ---- checking and placing ------------------------------------------------------
 
     def _plan_table(self, spec: TableSpec, group: list[PlanEntry]) -> None:
-        old = plan_history(self.repo, spec)
+        states = table_history(self.repo, spec.name, ["HEAD"])
+        old = plan_history(self.repo, spec, states=states)
         by_source = {e.source: (e, c) for e, c in old}
         commits = {c: (e, c) for e, c in old if e.commit is not None}
         used: dict[str, int] = {}
@@ -169,7 +170,9 @@ class _Engine:
         table = _Table(spec, {})
         old_dates = {c: e.date for e, c in old}
         old_names = {c: e.delivery for e, c in old if e.delivery}
-        first = min((self.pos[c] for _, c in old), default=len(self.chain))
+        # nothing goes before the table's first commit, usually its empty create
+        first = self.pos[states[0].commit] if states else len(self.chain)
+        created = date_format(date_utc(states[0].date)) if states else ""
         for j, (it, k) in enumerate(zip(seq, keep)):
             it.keep = k
             if k:
@@ -182,7 +185,7 @@ class _Engine:
                         if kk), len(self.chain))       # type: ignore[index]
             if nxt <= first:
                 raise DomainError(f"{_where(it.entry, self.source)}: {it.entry.date} lies "
-                                  f"before table {spec.name} was added ({old_dates[old[0][1]]})")
+                                  f"before table {spec.name} was created ({created})")
             self.inserts.setdefault(nxt, []).append(
                 (date_utc(it.entry.date), order[id(it)], spec.name, it))
         kept = {it.commit for it in seq if it.keep}

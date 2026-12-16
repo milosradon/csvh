@@ -71,11 +71,13 @@ def cmd_install(args) -> int:
     return EXIT_OK
 
 
-def cmd_add(args) -> int:
+def cmd_create(args) -> int:
     keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
-    _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
-                           install_command(), keep_originals=args.keep_originals,
-                           encoding=args.encoding, date=args.date)
+    columns = args.columns.split(",") if args.columns is not None else None
+    _, msgs = wf.create_table(_repo(), Path(args.file), keys, columns,
+                              Path(args.like) if args.like else None, args.encoding,
+                              args.name, args.message, install_command(),
+                              keep_originals=args.keep_originals)
     for m in msgs:
         if m.startswith("warning: "):
             warn(m.removeprefix("warning: "))
@@ -199,7 +201,7 @@ def cmd_status(args) -> int:
           f"edition {repo.registry().edition}")
     items = wf.status(repo)
     if not items:
-        print("no tables yet; add one with 'csvh add <file> --key ...'")
+        print("no tables yet; create one with 'csvh create <file> --key ... --columns ...'")
     for s in items:
         line = f"{s.spec.name} ({s.spec.path}): {s.state}"
         if s.state == "modified":
@@ -228,7 +230,8 @@ def cmd_log(args) -> int:
     with _sink(args, repo) as sink:
         if args.format == "json":
             json.dump([{"commit": i.state.commit, "date": i.state.date,
-                        "subject": i.state.subject, "delivery": i.state.delivery or None,
+                        "subject": i.state.subject, "kind": i.kind,
+                        "delivery": i.state.delivery or None,
                         "summary": _summary_json(i.summary) if i.summary else None,
                         "error": i.error or None,
                         **({"changes": [change_json(spec.schema, c) for c in i.changes]}
@@ -237,7 +240,7 @@ def cmd_log(args) -> int:
             sink.line()
             return EXIT_OK
         for i in items:
-            kind = f"delivery {i.state.delivery}" if i.state.delivery else "edit"
+            kind = f"delivery {i.state.delivery}" if i.state.delivery else i.kind
             counts = str(i.summary) if i.summary else "?"
             sink.line(f"{sink.paint('~', i.state.commit[:10])}  {_short_date(i.state.date)}"
                       f"  {counts:<16} {i.state.subject}  ({kind})")
@@ -550,14 +553,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmd("install", cmd_install, "register filter, diff driver and hooks in this clone")
 
-    s = cmd("add", cmd_add, "start tracking a csv file as a table")
-    s.add_argument("file")
+    s = cmd("create", cmd_create, "define a new, empty table; fill it with a delivery")
+    s.add_argument("file", help="the table's csv file; it must not exist yet")
     s.add_argument("--key", help="comma separated key column(s)")
+    cols = s.add_mutually_exclusive_group(required=True)
+    cols.add_argument("--columns", metavar="C,...", help="comma separated column names")
+    cols.add_argument("--like", metavar="FILE",
+                      help="take the columns from the header of FILE (its rows are ignored)")
+    encoding_option(s, "the encoding of the --like file")
     s.add_argument("--name", help="table name (default: the file name without .csv)")
     s.add_argument("--keep-originals", action="store_true",
                    help="also store the original bytes of every delivered file")
-    encoding_option(s, "the file's encoding; it is converted to UTF-8 in place")
-    date_option(s, "date of the table's first state (ISO 8601; default: now)")
     s.add_argument("-m", "--message")
 
     s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")

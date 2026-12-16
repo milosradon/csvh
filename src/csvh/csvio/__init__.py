@@ -16,6 +16,7 @@ from .dialect import (
     read_csv,
     read_csv_bytes,
     read_csv_path,
+    read_header,
     to_bytes,
     write_csv,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "read_csv",
     "read_csv_bytes",
     "read_csv_path",
+    "read_header",
     "to_bytes",
     "transcode",
     "write_csv",

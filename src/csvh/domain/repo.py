@@ -25,7 +25,7 @@ INSTALL_KEY = "csvh.install"         # git config: the install level (see editio
 def _refuse_v1(root: Path) -> None:
     if (root / CSVH / "HEAD").exists():
         raise DomainError(f"{root / CSVH} is a csvh v1 repository, which v2 doesn't read; "
-                          "remove it and add the tables again with 'csvh add'")
+                          "remove it and create the tables again with 'csvh create'")
 
 
 def attribute_line(path: str) -> str:

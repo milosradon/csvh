@@ -15,8 +15,9 @@ You will see:
 - what happens in a fresh clone,
 - standalone mode, for tables that don't live in a git repository.
 
-All output is real csvh output. The table starts like this, already tracked
-with `csvh add data/prices.csv --key sku`:
+All output is real csvh output. The table starts like this, created with
+`csvh create data/prices.csv --key sku --columns currency,name,price,sku`
+and filled by a first snapshot delivery:
 
 ```
 currency;name;price;sku
@@ -303,8 +304,19 @@ registered the csvh filter, diff and merge drivers in the git config
 installed the pre-commit hook
 installed the pre-push hook
 
-$ csvh add tasks.csv --key id
-added table tasks (tasks.csv, 2 rows, key: id)
+```
+
+A table's file must not exist when the table is created, and its rows come
+from deliveries. So move the list aside, create the table with its columns,
+and deliver the list as the first snapshot:
+
+```
+$ mv tasks.csv .csvh/inbox/
+$ csvh create tasks.csv --key id --like .csvh/inbox/tasks.csv
+created table tasks (tasks.csv, columns: id, owner, topic; key: id); fill it with a delivery, e.g. 'csvh snapshot -t tasks --file FILE'
+
+$ csvh snapshot --file .csvh/inbox/tasks.csv
+delivered 20260508T090000Z-ed8227-tasks to tasks: +2 -0 ~0 (commit a8f8d4108c)
 ```
 
 Everything works as before. The only difference: plain `git` doesn't find
@@ -316,12 +328,14 @@ $ csvh diff
 
 $ csvh git commit -am "Ana takes over the catalog"
 $ csvh git log --oneline
-6587631 Ana takes over the catalog
-35f9109 csvh: add table tasks
+1c3be99 Ana takes over the catalog
+a8f8d41 snapshot tasks.csv: +2 -0 ~0
+25e6881 csvh: create table tasks
 
 $ csvh log
-65876310ae  2026-05-08 09:00  +0 -0 ~1         Ana takes over the catalog  (edit)
-35f9109e86  2026-05-08 09:00  +2 -0 ~0         csvh: add table tasks  (edit)
+1c3be99871  2026-05-08 09:00  +0 -0 ~1         Ana takes over the catalog  (edit)
+a8f8d4108c  2026-05-08 09:00  +2 -0 ~0         snapshot tasks.csv: +2 -0 ~0  (delivery 20260508T090000Z-ed8227-tasks)
+25e6881a85  2026-05-08 09:00  +0 -0 ~0         csvh: create table tasks  (create)
 ```
 
 `csvh git` passes any git command through: `branch`, `switch`, `merge`,

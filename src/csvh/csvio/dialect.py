@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 from collections import Counter
@@ -9,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import IO
 
-from .encoding import decode
+from .encoding import UTF8, decode, normalize_encoding
 from .errors import CsvFormatError
 
 Row = tuple[str, ...]
@@ -99,6 +100,37 @@ class read_csv_path:
 
     def __exit__(self, *exc) -> None:
         self._f.close()
+
+
+def read_header(path: Path | str, encoding: str = UTF8, source: str | None = None) -> Row:
+    """The header of a csv file in ``encoding``; only its first line is read."""
+    source = source or str(path)
+    encoding = normalize_encoding(encoding)
+    codec = "utf-8-sig" if encoding == UTF8 else encoding
+    ascii_lines = "\n".encode(encoding) == b"\n"     # not so for utf-16 or utf-32
+    decoder = codecs.getincrementaldecoder(codec)()
+    raw, line = b"", ""
+    try:
+        with open(path, "rb") as f:       # decode only up to the first line end
+            while True:
+                chunk = f.read(4096)
+                if ascii_lines:
+                    raw += chunk
+                    if b"\n" in raw or not chunk:
+                        line = decoder.decode(raw.split(b"\n", 1)[0], final=True)
+                        break
+                else:
+                    line += decoder.decode(chunk, final=not chunk)
+                    if "\n" in line or not chunk:
+                        break
+    except FileNotFoundError:
+        raise CsvFormatError(f"file not found: {source}") from None
+    except UnicodeDecodeError:
+        raise CsvFormatError(f"{source}: its header is not valid {encoding}; pass "
+                             f"--encoding, e.g. --encoding cp1252") from None
+    line = line.splitlines()[0] if line else ""
+    header, _ = read_csv(io.StringIO(line, newline=""), source)
+    return header
 
 
 def write_csv(stream: IO[str], header: Iterable[str], rows: Iterable[Iterable[str]]) -> None:

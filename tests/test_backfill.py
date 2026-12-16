@@ -4,12 +4,13 @@ import shutil
 
 import pytest
 
-from conftest import git
+from conftest import git, make_table
 
 
 @pytest.fixture
 def busy(tmp_path, monkeypatch, run):
-    """Unrelated work committed now; table p (key id) added from the January extract."""
+    """Unrelated work committed now; table p (key id) created now and filled with the
+    January extract by a backfill."""
     d = tmp_path / "busy"
     (d / "ex").mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=d)
@@ -21,8 +22,9 @@ def busy(tmp_path, monkeypatch, run):
                 "03": "id;v\n1;A\n3;C\n", "04": "id;v\n1;A\n3;C\n4;d\n"}
     for name, text in extracts.items():
         (d / "ex" / f"{name}.csv").write_text(text)
-    (d / "p.csv").write_text(extracts["01"])
-    code, _, err = run("add", "p.csv", "--key", "id", "--date", "2024-01-31")
+    code, _, err = run("create", "p.csv", "--key", "id", "--like", "ex/01.csv")
+    assert code == 0, err
+    code, _, err = run("backfill", "--manifest", manifest(d, "2024-01-31;ex/01.csv;"))
     assert code == 0, err
     return d
 
@@ -37,9 +39,10 @@ def head(repo):
 
 
 def table_states(repo):
-    """(commit date, blob of p.csv) for every first-parent commit that touched the table."""
+    """(commit date, blob of p.csv) for every first-parent commit that touched the table,
+    after its empty create."""
     out = git("log", "--first-parent", "--reverse", "--format=%cI %H", "--", "p.csv",
-              ".csvh/deliveries", cwd=repo).stdout.split("\n")[:-1]
+              ".csvh/deliveries", cwd=repo).stdout.split("\n")[1:-1]
     return [(d, git("rev-parse", f"{c}:p.csv", cwd=repo).stdout.strip())
             for d, c in (line.split() for line in out)]
 
@@ -135,8 +138,7 @@ def test_changed_content_for_an_applied_date_is_refused(busy, run):
 
 
 def test_tables_and_encodings_per_entry(busy, run):
-    (busy / "q.csv").write_text("k;name\n1;x\n")
-    assert run("add", "q.csv", "--key", "k", "--date", "2024-01-01")[0] == 0
+    make_table(run, "q.csv", "k", "k;name\n1;x\n", date="2024-01-01")
     (busy / "ex" / "q2.csv").write_bytes("k;name\n1;Müller\n".encode("cp1252"))
     m = manifest(busy, "2024-02-29;ex/02.csv;p;", "2024-02-01;ex/q2.csv;q;cp1252",
                  header="date;file;table;encoding")

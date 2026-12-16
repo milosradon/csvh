@@ -13,7 +13,7 @@ from conftest import git
 def hist(tmp_path, monkeypatch, run):
     """A repo with unrelated work and table p (key id):
 
-    add (Jan) - unrelated - snapshot Feb (erp) - upsert Mar - hand edit (now) - unrelated
+    create (now, empty) - snapshot Jan - unrelated - snapshot Feb (erp) - upsert Mar - hand edit (now) - unrelated
     """
     d = tmp_path / "src"
     (d / "ex").mkdir(parents=True)
@@ -22,8 +22,9 @@ def hist(tmp_path, monkeypatch, run):
     git("add", "code.py", cwd=d)
     git("commit", "-q", "-m", "work 1", cwd=d)
     monkeypatch.chdir(d)
-    (d / "p.csv").write_text("id;v;w\n1;a;x\n2;b;x\n")
-    assert run("add", "p.csv", "--key", "id", "--date", "2024-01-31")[0] == 0
+    (d / "ex" / "jan.csv").write_text("id;v;w\n1;a;x\n2;b;x\n")
+    assert run("create", "p.csv", "--key", "id", "--like", "ex/jan.csv")[0] == 0
+    assert run("snapshot", "--file", "ex/jan.csv", "--date", "2024-01-31")[0] == 0
     (d / "code.py").write_text("v2\n")
     git("commit", "-qam", "work 2", cwd=d)
     (d / "ex" / "feb.csv").write_text("id;v;w\n1;A;x\n2;b;x\n3;c;x\n")
@@ -71,9 +72,13 @@ def test_unchanged_plan_gives_the_same_commits(hist, run, tmp_path):
 def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
     before = head(hist)
     (hist / "ex" / "jan15.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
+    # before the first delivery: placed after the table's empty create, which isn't in the plan
+    assert "commit:" not in export(run).split("\n")[1]
     p = write_plan(hist, export(run) + "2024-01-15;p;ex/jan15.csv;late\n")
-    code, _, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
-    assert code == 1 and "lies before table p was added" in err
+    code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"),
+                         "--dry")
+    assert code == 0, err
+    assert "2024-01-15T00:00:00Z  p  ex/jan15.csv  new  +2 -0 ~0" in out
     assert not (tmp_path / "c").exists()
 
     p = write_plan(hist, export(run) + "2024-02-15;p;ex/jan15.csv;late\n")
@@ -87,7 +92,8 @@ def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
     assert head(hist) == before                                   # the source is untouched
 
     c = tmp_path / "c"
-    assert log(c) == ["work 1", "csvh: add table p", "work 2", "snapshot jan15.csv: +0 -0 ~1",
+    assert log(c) == ["work 1", "csvh: create table p", "snapshot jan.csv: +2 -0 ~0", "work 2",
+                      "snapshot jan15.csv: +0 -0 ~1",
                       "snapshot feb.csv: +1 -0 ~1", "upsert mar.csv: +0 -0 ~1", "hand edit",
                       "work 3"]
     # unchanged prefix, unrelated content, the hand edit's cell, the working tree
@@ -134,14 +140,14 @@ def test_moving_redating_and_dropping_deliveries(hist, run, tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path / "redated")
     assert run("check")[0] == 0
     names = sorted(p.name for p in (tmp_path / "redated/.csvh/deliveries/p").glob("*.json"))
-    assert names[0].startswith("20240220T000000Z-") and len(names) == 2
+    assert names[1].startswith("20240220T000000Z-") and len(names) == 3
 
     # dropped: the upsert disappears with its record
     monkeypatch.chdir(hist)
     code, out, err = rebuild([plan[0], feb, *plan[3:]], "dropped")
     assert code == 0, err
     assert f"{mar['source']}  dropped" in out
-    assert len(list((tmp_path / "dropped/.csvh/deliveries/p").glob("*.json"))) == 1
+    assert len(list((tmp_path / "dropped/.csvh/deliveries/p").glob("*.json"))) == 2
     monkeypatch.chdir(tmp_path / "dropped")
     assert run("check")[0] == 0
 
@@ -191,8 +197,9 @@ def test_snapshot_plans_in_any_order_equal_loading_in_date_order(tmp_path, run, 
         (d / "ex").mkdir(parents=True)
         git("init", "-q", "-b", "main", cwd=d)
         monkeypatch.chdir(d)
-        (d / "p.csv").write_text("id;v\n1;0\n")
-        assert run("add", "p.csv", "--key", "id", "--date", "2024-01-01")[0] == 0
+        (d / "ex" / "jan.csv").write_text("id;v\n1;0\n")
+        assert run("create", "p.csv", "--key", "id", "--columns", "id,v")[0] == 0
+        assert run("snapshot", "--file", "ex/jan.csv", "--date", "2024-01-01")[0] == 0
         for date in dates:
             (d / "ex" / f"{date}.csv").write_text(snaps[date])
             assert run("snapshot", "--file", f"ex/{date}.csv", "--date", date)[0] == 0
@@ -213,7 +220,7 @@ def test_snapshot_plans_in_any_order_equal_loading_in_date_order(tmp_path, run, 
     code, out, err = run("backfill", "--manifest", "late.csv", "--clone", str(tmp_path / "c"))
     assert code == 0, err
     assert "3 delivered into the clone, 0 already applied" in out
-    assert tables(tmp_path / "c") == tables(ordered)
+    assert tables(tmp_path / "c")[1:] == tables(ordered)[1:]      # after the empty create
     monkeypatch.chdir(tmp_path / "c")
     assert run("check")[0] == 0
     code, out, _ = run("backfill", "--manifest", str(partial / "late.csv"), "--dry")
@@ -251,8 +258,9 @@ def test_standalone_repositories(tmp_path, run, monkeypatch):
     d.mkdir()
     assert run("init", str(d))[0] == 0
     monkeypatch.chdir(d)
-    (d / "p.csv").write_text("id;v\n1;a\n")
-    assert run("add", "p.csv", "--key", "id", "--date", "2024-01-01")[0] == 0
+    (d / "a.csv").write_text("id;v\n1;a\n")
+    assert run("create", "p.csv", "--key", "id", "--like", "a.csv")[0] == 0
+    assert run("snapshot", "--file", "a.csv", "--date", "2024-01-01")[0] == 0
     (d / "s.csv").write_text("id;v\n1;c\n")
     assert run("snapshot", "--file", "s.csv", "--date", "2024-03-01")[0] == 0
     (d / "m.csv").write_text("id;v\n1;b\n")

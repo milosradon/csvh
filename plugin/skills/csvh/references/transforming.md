@@ -71,7 +71,7 @@ except the encoding: `--encoding` reads any other one.
 - **Other encodings**: Windows exports are often cp1252 (prefer it over
   latin-1: it also has `€` and typographic quotes), Excel's "Unicode text"
   is UTF-16. Don't convert the file: pass `--encoding cp1252` to the
-  delivery (also `add` and `trace --file`), so the delivery record hashes
+  delivery (also `trace --file` and `create --like`), so the delivery record hashes
   the original bytes. csvh doesn't guess: a non-UTF-8 file without
   `--encoding` fails with the byte and line, and it warns when the choice
   looks wrong. Run `--dry` and check that non-ASCII characters (`ä`, `é`,

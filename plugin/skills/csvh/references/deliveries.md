@@ -107,7 +107,7 @@ while the table has pending merge conflicts.
 
 When extracts with known dates exist, `csvh backfill` delivers them as dated
 snapshots, oldest first, one commit each. Create the table from the first
-extract with `add --date`, then list the others in a manifest: a csv with
+with `create`, then list all extracts in a manifest, the first one included: a csv with
 the columns `date` and `file` (relative to the manifest), and optionally
 `table`, `label` and `encoding` (that file's encoding, overriding
 `--encoding`).
@@ -115,16 +115,17 @@ the columns `date` and `file` (relative to the manifest), and optionally
 ```
 $ cat history.csv
 date;file;label
+2024-01-31;extracts/2024-01.csv;erp
 2024-02-29;extracts/2024-02.csv;erp
 2024-03-31;extracts/2024-03.csv;erp
-$ cp extracts/2024-01.csv products.csv
-$ csvh add products.csv --key id --date 2024-01-31
+$ csvh create products.csv --key id --like extracts/2024-01.csv
 $ csvh backfill --manifest history.csv --dry
-2024-02-29T00:00:00Z  products  extracts/2024-02.csv  +1 -0 ~1  20240229T000000Z-afa4d4-erp
-2024-03-31T00:00:00Z  products  extracts/2024-03.csv  +0 -1 ~1  20240331T000000Z-511f15-erp
-2 to deliver, 0 already applied (dry run: nothing written)
 $ csvh backfill --manifest history.csv
 ```
+
+`--dry` prints one line per entry (date, table, file, its effect such as
+`+1 -0 ~1`, and the delivery's name) and then `3 to deliver, 0 already
+applied`; the real run delivers them, oldest first.
 
 - Row order in the manifest doesn't matter; the dates do. Two entries for one
   table on the same date are an error.

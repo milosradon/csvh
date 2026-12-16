@@ -1,6 +1,6 @@
 import subprocess
 
-from conftest import git
+from conftest import git, make_table
 
 
 def test_standalone_workflow(tmp_path, monkeypatch, run):
@@ -14,9 +14,7 @@ def test_standalone_workflow(tmp_path, monkeypatch, run):
     assert (d / ".csvh/inbox").is_dir()
     assert (d / ".csvh/git/hooks/pre-commit").exists()
 
-    (d / "t.csv").write_text("id;v\n2;b\n1;a\n")
-    code, out, err = run("add", "t.csv", "--key", "id")
-    assert code == 0, err
+    make_table(run, "t.csv", "id", "id;v\n2;b\n1;a\n")
     assert "standalone" in run("status")[1]
 
     # plain git doesn't see a repository here; csvh git does
@@ -52,9 +50,8 @@ def test_init_inside_git_repo_prepares_csvh_dir(tmp_path, monkeypatch, run):
     assert run("init")[0] == 0
     assert (tmp_path / ".csvh/.gitignore").read_text().startswith("mine/\nconflicts/")
     # the first table commits the ignore file
-    (tmp_path / "t.csv").write_text("id\n1\n")
     monkeypatch.chdir(tmp_path)
-    assert run("add", "t.csv", "--key", "id")[0] == 0
+    assert run("create", "t.csv", "--key", "id", "--columns", "id")[0] == 0
     assert ".csvh/.gitignore" in git("ls-files", cwd=tmp_path).stdout
 
 
@@ -78,8 +75,7 @@ def test_subdirectory_finds_standalone_root(tmp_path, monkeypatch, run):
     monkeypatch.chdir(tmp_path)
     run("init")
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub/t.csv").write_text("id\n1\n")
     monkeypatch.chdir(tmp_path / "sub")
-    code, out, err = run("add", "t.csv", "--key", "id")
+    code, out, err = run("create", "t.csv", "--key", "id", "--columns", "id")
     assert code == 0, err
     assert "sub/t.csv" in run("tables")[1]

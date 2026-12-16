@@ -4,7 +4,7 @@ import csv
 import io
 import json
 
-from conftest import git
+from conftest import git, make_table
 
 
 def plan(out):
@@ -22,7 +22,6 @@ def date(repo, rev="HEAD"):
 
 def test_export_lists_deliveries_and_other_commits_of_the_table(repo, run, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
-    added = sha(repo)
     (repo / "u.csv").write_text("id;age\n1;11\n")
     assert run("upsert", "--file", "u.csv", "--label", "supplier")[0] == 0
     upsert = sha(repo)
@@ -39,13 +38,14 @@ def test_export_lists_deliveries_and_other_commits_of_the_table(repo, run, monke
     assert out.splitlines()[0] == "date;table;source;label"
     rows = plan(out)
     records = sorted(p.name[:-5] for p in (repo / ".csvh/deliveries/people").glob("*.json"))
+    first = rows[0]["source"]                  # the fixture's snapshot; create is left out
     assert [(r["table"], r["source"], r["label"]) for r in rows] == [
-        ("people", f"commit:{added}", ""),
-        ("people", f"delivery:{records[0]}", "supplier"),
-        ("people", f"delivery:{records[1]}", ""),
+        ("people", first, ""),
+        ("people", f"delivery:{records[1]}", "supplier"),
+        ("people", f"delivery:{records[2]}", ""),
         ("people", f"commit:{edit}", ""),
     ]
-    assert records[0].endswith("-supplier")
+    assert first == f"delivery:{records[0]}" and records[1].endswith("-supplier")
     assert rows[1]["date"] == date(repo, upsert)
     assert rows[-1]["date"] == date(repo, edit)
 
@@ -55,8 +55,7 @@ def test_export_uses_the_dates_of_dated_deliveries(tmp_path, run, monkeypatch):
     d.mkdir()
     git("init", "-q", "-b", "main", cwd=d)
     monkeypatch.chdir(d)
-    (d / "p.csv").write_text("id;v\n1;a\n")
-    assert run("add", "p.csv", "--key", "id", "--date", "2024-01-31")[0] == 0
+    make_table(run, "p.csv", "id", "id;v\n1;a\n", date="2024-01-31")
     (d / "s.csv").write_text("id;v\n1;b\n")
     assert run("snapshot", "--file", "s.csv", "--date", "2024-02-29T18:00:00+01:00",
                "--label", "erp")[0] == 0
@@ -66,8 +65,7 @@ def test_export_uses_the_dates_of_dated_deliveries(tmp_path, run, monkeypatch):
 
 
 def test_every_table_grouped_by_name_or_one_with_t(repo, run):
-    (repo / "b.csv").write_text("k;v\n1;x\n")
-    assert run("add", "b.csv", "--key", "k")[0] == 0
+    make_table(run, "b.csv", "k", "k;v\n1;x\n")
     rows = plan(run("history", "export")[1])
     assert [r["table"] for r in rows] == ["b", "people"]
     rows = plan(run("history", "export", "-t", "people")[1])

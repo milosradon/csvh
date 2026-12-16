@@ -30,7 +30,8 @@ Other states: `clean`, and `[unresolved conflicts; run 'csvh resolve']`.
 Commits that changed the table, newest first, along the **first-parent**
 history (a merge commit shows what the merge brought in; commits that didn't
 change the table are left out). Each line says whether the commit was a
-delivery (with its record name) or an edit.
+delivery (with its record name), the table's `create` (no rows yet), or an
+edit.
 
 ```
 $ csvh log
@@ -39,7 +40,8 @@ b4298d179d  2026-03-03 10:00  +0 -0 ~1  Bolt price correction  (edit)
 ```
 
 `--changes` adds the row changes under each commit. `--format json` gives
-`commit`, `date`, `subject`, `delivery` (or null), `summary`
+`commit`, `date`, `subject`, `kind` (`delivery`, `create` or `edit`),
+`delivery` (or null), `summary`
 (`inserted`/`deleted`/`updated`). Takes a revision range (default HEAD).
 
 ## show
@@ -117,15 +119,14 @@ Without `-t`, every table, grouped by name; within a table, commit order.
 ```
 $ csvh history export -t products
 date;table;source;label
-2024-01-31T00:00:00Z;products;commit:12d4486a5d84e3c67bb55f32cadce389e38f5319;
 2024-02-29T00:00:00Z;products;delivery:20240229T000000Z-afa4d4-erp;erp
 2024-03-31T00:00:00Z;products;delivery:20240331T000000Z-511f15-erp;erp
 2026-12-16T03:09:07Z;products;commit:f20060ea66c9bf60d11218c3a88335338d17f002;
 ```
 
 `date` is the commit date (UTC). `source` is `delivery:<id>` for a delivery,
-or `commit:<sha>` for anything else that changed the table (`add`, a hand
-edit, a merge). `--format json|table` available.
+or `commit:<sha>` for anything else that changed the table's rows (a hand
+edit, a merge). The table's empty `create` commit isn't listed. `--format json|table` available.
 
 ## history rebuild
 
@@ -137,7 +138,7 @@ repository doesn't change. In the plan you can:
 - add a snapshot file (`source` = a path relative to the plan; optional
   `encoding` column).
 
-`commit:` rows (add, hand edits, merges) must stay, with their dates. The
+`commit:` rows (hand edits, merges) must stay, with their dates. The
 commits after the first change are rewritten: snapshots are their own rows,
 change-set deliveries are applied again with their command and strict
 checks, hand edits and merges carry over only the cells they changed.

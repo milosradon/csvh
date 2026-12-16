@@ -11,7 +11,7 @@ import pytest
 
 from csvh.domain import (EDITION, INSTALL_LEVEL, DomainError, EditionError, Registry,
                          TableSpec, editions, merge_registries)
-from conftest import git
+from conftest import git, make_table
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(FIXTURES))
@@ -56,8 +56,8 @@ def test_delivery_record_has_no_version_of_its_own(repo, run):
     (repo / "d.csv").write_text("id;age\n1;11\n")
     code, _, err = run("update", "--file", str(repo / "d.csv"))
     assert code == 0, err
-    [rec] = (repo / ".csvh/deliveries/people").glob("*.json")
-    assert "format" not in json.loads(rec.read_text())
+    recs = list((repo / ".csvh/deliveries/people").glob("*.json"))
+    assert len(recs) == 2 and not any("format" in json.loads(r.read_text()) for r in recs)
 
 
 # ---- a repository of a newer edition ------------------------------------------------
@@ -170,11 +170,9 @@ def test_registry_merge_driver(tmp_path, monkeypatch, run):
 
 def test_branches_adding_tables_merge_cleanly(repo, run):
     git("checkout", "-qb", "feature", cwd=repo)
-    (repo / "b.csv").write_text("id;x\n1;b\n")
-    assert run("add", "b.csv", "--key", "id")[0] == 0
+    make_table(run, "b.csv", "id", "id;x\n1;b\n")
     git("checkout", "-q", "main", cwd=repo)
-    (repo / "c.csv").write_text("id;x\n1;c\n")
-    assert run("add", "c.csv", "--key", "id")[0] == 0
+    make_table(run, "c.csv", "id", "id;x\n1;c\n")
     git("merge", "-q", "--no-edit", "feature", cwd=repo)
     code, out, _ = run("tables", "--format", "json")
     assert sorted(json.loads(out)["tables"]) == ["b", "c", "people"]

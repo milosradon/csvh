@@ -9,23 +9,28 @@ from ..algebra import (PLAN_COLUMNS, PlanEntry, date_format, date_utc, plan_comm
 from ..csvio import CsvFormatError, normalize_encoding, read_csv_bytes
 from .deliveries import DeliveryRef, load_record
 from .errors import DomainError
-from .history import record_dir, table_history
+from .history import TableState, empty_id, record_dir, table_history
 from .registry import TableSpec
 from .repo import Repo
 
 PLAN_OPTIONAL = ("label", "encoding")
 
 
-def plan_history(repo: Repo, spec: TableSpec, rev: str = "HEAD"
-                 ) -> list[tuple[PlanEntry, str]]:
+def plan_history(repo: Repo, spec: TableSpec, rev: str = "HEAD",
+                 states: list[TableState] | None = None) -> list[tuple[PlanEntry, str]]:
     """The table's history as (plan entry, commit), in commit order (first-parent).
 
     One entry per commit that changed the table or added one of its delivery
     records: ``delivery:<id>`` for deliveries, ``commit:<sha>`` for the others
-    (``add``, hand edits, merges, removing the table).
+    (hand edits, merges, removing the table). Empty commits, such as the
+    table's ``create``, are left out. ``states``: the table's history at rev,
+    if the caller has it already.
     """
     out = []
-    for s in table_history(repo, spec.name, [rev]):
+    empty = empty_id(repo, spec)
+    for s in states if states is not None else table_history(repo, spec.name, [rev]):
+        if s.is_empty(empty):
+            continue
         date = date_format(date_utc(s.date))
         if s.delivery:
             ref = DeliveryRef(spec.name, s.delivery, f"{record_dir(spec.name)}/{s.delivery}.json",

@@ -7,7 +7,7 @@ with known dates. csvh can turn them into a history, and correct it later.
 
 You will see:
 
-- building a table's history from dated extracts with `add --date` and
+- building a table's history from dated extracts with `csvh create` and
   `csvh backfill`,
 - what the dates change in `log`, `show --at`, `trace` and `timeline`,
 - an extract that turns up late, inserted into the past with
@@ -44,24 +44,29 @@ C-300;Washer M8;0.05;CHF
 
 ## 1. Build the history
 
-The first extract creates the table. `--date` dates the commit with the day
-the extract was made, not with today:
+First define the table. `csvh create` takes its file, key and columns, here
+the columns of the January extract; it ignores the extract's rows. It
+commits an empty table:
 
 ```
-$ cp .csvh/inbox/erp/2026-01.csv data/prices.csv
-$ csvh add data/prices.csv --key sku --date 2026-01-31
-added table prices (data/prices.csv, 3 rows, key: sku)
+$ csvh create data/prices.csv --key sku --like .csvh/inbox/erp/2026-01.csv
+created table prices (data/prices.csv, columns: currency, name, price, sku; key: sku); fill it with a delivery, e.g. 'csvh snapshot -t prices --file FILE'
+
+$ cat data/prices.csv
+currency;name;price;sku
 ```
 
-The other extracts are listed in a **manifest**: a csv with the columns
-`date` and `file`, and optionally `table`, `label` and `encoding`. Files are
-relative to the manifest. The order of the rows doesn't matter; the dates do:
+All rows arrive by deliveries, the first ones included. The extracts are
+listed in a **manifest**: a csv with the columns `date` and `file`, and
+optionally `table`, `label` and `encoding`. Files are relative to the
+manifest. The order of the rows doesn't matter; the dates do:
 
 ```
 $ cat .csvh/inbox/erp/history.csv
 date;file;label
 2026-04-30;2026-04.csv;erp
 2026-02-28;2026-02.csv;erp
+2026-01-31;2026-01.csv;erp
 2026-03-31;2026-03.csv;erp
 ```
 
@@ -70,10 +75,11 @@ with the one before it:
 
 ```
 $ csvh backfill --manifest erp/history.csv --dry
+2026-01-31T00:00:00Z  prices  2026-01.csv  +3 -0 ~0  20260131T000000Z-f6ea49-erp
 2026-02-28T00:00:00Z  prices  2026-02.csv  +1 -0 ~1  20260228T000000Z-dd1b03-erp
 2026-03-31T00:00:00Z  prices  2026-03.csv  +0 -1 ~1  20260331T000000Z-322d8e-erp
 2026-04-30T00:00:00Z  prices  2026-04.csv  +1 -0 ~2  20260430T000000Z-de1cd0-erp
-3 to deliver, 0 already applied (dry run: nothing written)
+4 to deliver, 0 already applied (dry run: nothing written)
 ```
 
 Each extract becomes a snapshot delivery, one dated commit each, oldest
@@ -82,23 +88,26 @@ is deleted (`-1` in March: `C-300` was discontinued):
 
 ```
 $ csvh backfill --manifest erp/history.csv
-2026-02-28T00:00:00Z  prices  2026-02.csv  +1 -0 ~1  20260228T000000Z-dd1b03-erp (commit b2cef8dfbf)
-2026-03-31T00:00:00Z  prices  2026-03.csv  +0 -1 ~1  20260331T000000Z-322d8e-erp (commit 96e5fb22f4)
-2026-04-30T00:00:00Z  prices  2026-04.csv  +1 -0 ~2  20260430T000000Z-de1cd0-erp (commit c278320368)
-3 delivered, 0 already applied
+2026-01-31T00:00:00Z  prices  2026-01.csv  +3 -0 ~0  20260131T000000Z-f6ea49-erp (commit 9afad0b719)
+2026-02-28T00:00:00Z  prices  2026-02.csv  +1 -0 ~1  20260228T000000Z-dd1b03-erp (commit 54ace9dbc7)
+2026-03-31T00:00:00Z  prices  2026-03.csv  +0 -1 ~1  20260331T000000Z-322d8e-erp (commit 628bd77ce0)
+2026-04-30T00:00:00Z  prices  2026-04.csv  +1 -0 ~2  20260430T000000Z-de1cd0-erp (commit 7e3fee44ad)
+4 delivered, 0 already applied
 ```
 
-The table's commits sit on top of today's `Purchasing repository`, but carry
-the dates of the extracts. Dates only have to increase along the commits of
-the table itself; unrelated commits don't count:
+The table's commits sit on top of today's `Purchasing repository` and the
+`create`, but carry the dates of the extracts. Dates only have to increase
+along the commits of the table itself; unrelated commits don't count, and
+neither do commits in which the table has no rows, like its `create`:
 
 ```
 $ git log --format='%h %cs %s'
-c278320 2026-04-30 snapshot 2026-04.csv: +1 -0 ~2
-96e5fb2 2026-03-31 snapshot 2026-03.csv: +0 -1 ~1
-b2cef8d 2026-02-28 snapshot 2026-02.csv: +1 -0 ~1
-fb5519f 2026-01-31 csvh: add table prices
-132fd63 2026-12-16 Purchasing repository
+7e3fee4 2026-04-30 snapshot 2026-04.csv: +1 -0 ~2
+628bd77 2026-03-31 snapshot 2026-03.csv: +0 -1 ~1
+54ace9d 2026-02-28 snapshot 2026-02.csv: +1 -0 ~1
+9afad0b 2026-01-31 snapshot 2026-01.csv: +3 -0 ~0
+d00d3d8 2026-12-16 csvh: create table prices
+a04d77a 2026-12-16 Purchasing repository
 ```
 
 Each delivery record is named after its date and keeps it as `as_of`. Its
@@ -109,10 +118,11 @@ when the data is from and when it arrived.
 
 ```
 $ csvh log
-c278320368  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
-96e5fb22f4  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
-b2cef8dfbf  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
-fb5519fcb6  2026-01-31 00:00  +3 -0 ~0         csvh: add table prices  (edit)
+7e3fee44ad  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
+628bd77ce0  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
+54ace9dbc7  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
+9afad0b719  2026-01-31 00:00  +3 -0 ~0         snapshot 2026-01.csv: +3 -0 ~0  (delivery 20260131T000000Z-f6ea49-erp)
+d00d3d8f4b  2026-12-16 19:41  +0 -0 ~0         csvh: create table prices  (create)
 ```
 
 The price list as it was in mid-March:
@@ -128,14 +138,20 @@ CHF       Threaded rod M8  2.10   D-400
 ```
 
 `--at` looks at the table's own commits. A commit of unrelated work with
-another date doesn't move the answer.
+another date doesn't move the answer. Before the first extract, the table
+doesn't exist yet:
+
+```
+$ csvh show --at 2026-01-15
+csvh: error: table prices does not exist at 2026-01-15
+```
 
 The history of one product:
 
 ```
 $ csvh trace --key B-200
-fb5519fcb6  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40
-96e5fb22f4  2026-03-31 00:00  ~ sku=B-200  price: 0.40 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
+9afad0b719  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
+628bd77ce0  2026-03-31 00:00  ~ sku=B-200  price: 0.40 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
 ```
 
 ## 3. Everyday work goes on
@@ -149,7 +165,7 @@ sku;price
 B-200;0.45
 
 $ csvh update --file supplier.csv --label supplier-x --date 2026-05-12
-delivered 20260512T000000Z-446047-supplier-x to prices: +0 -0 ~1 (commit 6b2a129003)
+delivered 20260512T000000Z-446047-supplier-x to prices: +0 -0 ~1 (commit 64c244b281)
 ```
 
 Today, Ana corrects a product name by hand and commits it, dated today as
@@ -162,12 +178,13 @@ $ csvh diff
 $ git commit -qam 'Correct name of E-500'
 
 $ csvh log
-311f1d8a90  2026-12-16 11:58  +0 -0 ~1         Correct name of E-500  (edit)
-6b2a129003  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
-c278320368  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
-96e5fb22f4  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
-b2cef8dfbf  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
-fb5519fcb6  2026-01-31 00:00  +3 -0 ~0         csvh: add table prices  (edit)
+1dae34b0b3  2026-12-16 11:58  +0 -0 ~1         Correct name of E-500  (edit)
+64c244b281  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
+7e3fee44ad  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
+628bd77ce0  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
+54ace9dbc7  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
+9afad0b719  2026-01-31 00:00  +3 -0 ~0         snapshot 2026-01.csv: +3 -0 ~0  (delivery 20260131T000000Z-f6ea49-erp)
+d00d3d8f4b  2026-12-16 19:41  +0 -0 ~0         csvh: create table prices  (create)
 ```
 
 The table's last commit is now dated today. From here on, an extract with an
@@ -183,6 +200,7 @@ $ cat .csvh/inbox/erp/history.csv
 date;file;label
 2026-04-30;2026-04.csv;erp
 2026-02-28;2026-02.csv;erp
+2026-01-31;2026-01.csv;erp
 2026-03-31;2026-03.csv;erp
 2026-05-31;2026-05.csv;erp
 2026-03-15;2026-03-15.csv;erp
@@ -194,7 +212,7 @@ the repository you work in:
 
 ```
 $ csvh backfill --manifest erp/history.csv
-csvh: error: erp/history.csv line 6: 2026-03-15T00:00:00Z lies before the last commit of table prices; inserting into the past rewrites the history, so pass --clone DIR to build the result in a new clone
+csvh: error: erp/history.csv line 7: 2026-03-15T00:00:00Z lies before the last commit of table prices; inserting into the past rewrites the history, so pass --clone DIR to build the result in a new clone
 ```
 
 With `--clone`, csvh builds the rewritten history in a **new clone**. The
@@ -202,47 +220,51 @@ entries delivered before are recognized by date and content and skipped:
 
 ```
 $ csvh backfill --manifest erp/history.csv --clone ../prices-rebuilt --dry
+2026-01-31T00:00:00Z  prices  2026-01.csv  already applied (20260131T000000Z-f6ea49-erp)
 2026-02-28T00:00:00Z  prices  2026-02.csv  already applied (20260228T000000Z-dd1b03-erp)
 2026-03-31T00:00:00Z  prices  2026-03.csv  already applied (20260331T000000Z-322d8e-erp)
 2026-04-30T00:00:00Z  prices  2026-04.csv  already applied (20260430T000000Z-de1cd0-erp)
 2026-03-15T00:00:00Z  prices  2026-03-15.csv  new  +0 -0 ~1
 2026-05-31T00:00:00Z  prices  2026-05.csv  new  +0 -0 ~1
-rebuilt from 96e5fb22f4 on: 4 commit(s) rewritten (dry run: nothing written)
-2 to deliver into the clone, 3 already applied
+rebuilt from 628bd77ce0 on: 4 commit(s) rewritten (dry run: nothing written)
+2 to deliver into the clone, 4 already applied
 
 $ csvh backfill --manifest erp/history.csv --clone ../prices-rebuilt
+2026-01-31T00:00:00Z  prices  2026-01.csv  already applied (20260131T000000Z-f6ea49-erp)
 2026-02-28T00:00:00Z  prices  2026-02.csv  already applied (20260228T000000Z-dd1b03-erp)
 2026-03-31T00:00:00Z  prices  2026-03.csv  already applied (20260331T000000Z-322d8e-erp)
 2026-04-30T00:00:00Z  prices  2026-04.csv  already applied (20260430T000000Z-de1cd0-erp)
-2026-03-15T00:00:00Z  prices  2026-03-15.csv  new  +0 -0 ~1  (commit eeecd6ee7a)
-2026-05-31T00:00:00Z  prices  2026-05.csv  new  +0 -0 ~1  (commit 7df1d3b190)
-rebuilt from 96e5fb22f4 on: 4 commit(s) rewritten; the result is in ../prices-rebuilt
-2 delivered into the clone, 3 already applied
+2026-03-15T00:00:00Z  prices  2026-03-15.csv  new  +0 -0 ~1  (commit 14c2cc91da)
+2026-05-31T00:00:00Z  prices  2026-05.csv  new  +0 -0 ~1  (commit a62f409171)
+rebuilt from 628bd77ce0 on: 4 commit(s) rewritten; the result is in ../prices-rebuilt
+2 delivered into the clone, 4 already applied
 ```
 
 The repository itself hasn't changed:
 
 ```
 $ git log --oneline -1
-311f1d8 Correct name of E-500
+1dae34b Correct name of E-500
 ```
 
 In the clone, each new extract sits directly before the table's next commit.
-Everything before the first one (`Purchasing repository`, `add`, February)
+Everything before the first one (`Purchasing repository`, `create`, January,
+February)
 keeps its id; everything after it was **replayed** on the new state:
 
 ```
 $ cd ../prices-rebuilt
 $ git log --format='%h %cs %s'
-1cc2b66 2026-12-16 Correct name of E-500
-7df1d3b 2026-05-31 snapshot 2026-05.csv: +0 -0 ~1
-6a2dfed 2026-05-12 update supplier.csv: +0 -0 ~1
-43899a0 2026-04-30 snapshot 2026-04.csv: +1 -0 ~2
-004dff7 2026-03-31 snapshot 2026-03.csv: +0 -1 ~1
-eeecd6e 2026-03-15 snapshot 2026-03-15.csv: +0 -0 ~1
-b2cef8d 2026-02-28 snapshot 2026-02.csv: +1 -0 ~1
-fb5519f 2026-01-31 csvh: add table prices
-132fd63 2026-12-16 Purchasing repository
+18f1782 2026-12-16 Correct name of E-500
+a62f409 2026-05-31 snapshot 2026-05.csv: +0 -0 ~1
+a737680 2026-05-12 update supplier.csv: +0 -0 ~1
+42a12a8 2026-04-30 snapshot 2026-04.csv: +1 -0 ~2
+23ee63a 2026-03-31 snapshot 2026-03.csv: +0 -1 ~1
+14c2cc9 2026-03-15 snapshot 2026-03-15.csv: +0 -0 ~1
+54ace9d 2026-02-28 snapshot 2026-02.csv: +1 -0 ~1
+9afad0b 2026-01-31 snapshot 2026-01.csv: +3 -0 ~0
+d00d3d8 2026-12-16 csvh: create table prices
+a04d77a 2026-12-16 Purchasing repository
 ```
 
 How each kind of commit is replayed:
@@ -258,13 +280,14 @@ the new name, so the edit no longer changes anything. Its commit stays, but
 
 ```
 $ csvh log
-7df1d3b190  2026-05-31 00:00  +0 -0 ~1         snapshot 2026-05.csv: +0 -0 ~1  (delivery 20260531T000000Z-85dcf7-erp)
-6a2dfedfaf  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
-43899a08d0  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
-004dff7b79  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
-eeecd6ee7a  2026-03-15 00:00  +0 -0 ~1         snapshot 2026-03-15.csv: +0 -0 ~1  (delivery 20260315T000000Z-e14230-erp)
-b2cef8dfbf  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
-fb5519fcb6  2026-01-31 00:00  +3 -0 ~0         csvh: add table prices  (edit)
+a62f409171  2026-05-31 00:00  +0 -0 ~1         snapshot 2026-05.csv: +0 -0 ~1  (delivery 20260531T000000Z-85dcf7-erp)
+a737680b04  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
+42a12a801c  2026-04-30 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260430T000000Z-de1cd0-erp)
+23ee63af09  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
+14c2cc91da  2026-03-15 00:00  +0 -0 ~1         snapshot 2026-03-15.csv: +0 -0 ~1  (delivery 20260315T000000Z-e14230-erp)
+54ace9dbc7  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
+9afad0b719  2026-01-31 00:00  +3 -0 ~0         snapshot 2026-01.csv: +3 -0 ~0  (delivery 20260131T000000Z-f6ea49-erp)
+d00d3d8f4b  2026-12-16 19:41  +0 -0 ~0         csvh: create table prices  (create)
 ```
 
 Commit messages stay as they were. Their counts describe the original
@@ -282,10 +305,10 @@ CHF       Washer M8        0.05   C-300
 CHF       Threaded rod M8  2.10   D-400
 
 $ csvh trace --key B-200
-fb5519fcb6  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40
-eeecd6ee7a  2026-03-15 00:00  ~ sku=B-200  price: 0.40 -> 0.41  (delivery 20260315T000000Z-e14230-erp)
-004dff7b79  2026-03-31 00:00  ~ sku=B-200  price: 0.41 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
-6a2dfedfaf  2026-05-12 00:00  ~ sku=B-200  price: 0.42 -> 0.45  (delivery 20260512T000000Z-446047-supplier-x)
+9afad0b719  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
+14c2cc91da  2026-03-15 00:00  ~ sku=B-200  price: 0.40 -> 0.41  (delivery 20260315T000000Z-e14230-erp)
+23ee63af09  2026-03-31 00:00  ~ sku=B-200  price: 0.41 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
+a737680b04  2026-05-12 00:00  ~ sku=B-200  price: 0.42 -> 0.45  (delivery 20260512T000000Z-446047-supplier-x)
 
 $ csvh timeline | cut -d';' -f1-6
 currency;name;price;sku;_valid_from;_valid_to
@@ -317,14 +340,14 @@ content:
 ```
 $ git fetch -q ../prices-rebuilt main:refs/remotes/rebuilt/main
 $ csvh compare main rebuilt/main
-prices: main has 6 state(s), rebuilt/main has 7
-common history: 2 state(s), last: b2cef8dfbf snapshot 2026-02.csv: +1 -0 ~1
+prices: main has 7 state(s), rebuilt/main has 8
+common history: 3 state(s), last: 54ace9dbc7 snapshot 2026-02.csv: +1 -0 ~1
 diverged: 4 later state(s) in main, 5 in rebuilt/main
 same content reached on both sides after diverging:
-  main 96e5fb22f4 snapshot 2026-03.csv: +0 -1 ~1  ==  rebuilt/main 004dff7b79 snapshot 2026-03.csv: +0 -1 ~1
-  main c278320368 snapshot 2026-04.csv: +1 -0 ~2  ==  rebuilt/main 43899a08d0 snapshot 2026-04.csv: +1 -0 ~2
-  main 6b2a129003 update supplier.csv: +0 -0 ~1  ==  rebuilt/main 6a2dfedfaf update supplier.csv: +0 -0 ~1
-  main 311f1d8a90 Correct name of E-500  ==  rebuilt/main 7df1d3b190 snapshot 2026-05.csv: +0 -0 ~1
+  main 628bd77ce0 snapshot 2026-03.csv: +0 -1 ~1  ==  rebuilt/main 23ee63af09 snapshot 2026-03.csv: +0 -1 ~1
+  main 7e3fee44ad snapshot 2026-04.csv: +1 -0 ~2  ==  rebuilt/main 42a12a801c snapshot 2026-04.csv: +1 -0 ~2
+  main 64c244b281 update supplier.csv: +0 -0 ~1  ==  rebuilt/main a737680b04 update supplier.csv: +0 -0 ~1
+  main 1dae34b0b3 Correct name of E-500  ==  rebuilt/main a62f409171 snapshot 2026-05.csv: +0 -0 ~1
 the final states are identical
 ```
 
@@ -348,12 +371,14 @@ Two things turn out to be wrong in the clone:
 
 `csvh history export` writes the history as a **plan**: one row per commit
 that changed the table. Deliveries appear as `delivery:<id>`, other commits
-(here `add`) as `commit:<sha>`:
+that changed rows (hand edits, merges) as `commit:<sha>`. The empty `create`
+isn't listed, and the hand edit changes nothing any more in the clone, so
+every row here is a delivery:
 
 ```
 $ csvh history export
 date;table;source;label
-2026-01-31T00:00:00Z;prices;commit:fb5519fcb6f53241a33e6411ab58cb9e7ae9e469;
+2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;erp
 2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;erp
 2026-03-15T00:00:00Z;prices;delivery:20260315T000000Z-e14230-erp;erp
 2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;erp
@@ -369,7 +394,7 @@ $ csvh history export > .csvh/inbox/plan.csv
 $ # edit .csvh/inbox/plan.csv
 $ cat .csvh/inbox/plan.csv
 date;table;source;label
-2026-01-31T00:00:00Z;prices;commit:fb5519fcb6f53241a33e6411ab58cb9e7ae9e469;
+2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;erp
 2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;erp
 2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;erp
 2026-04-28;prices;delivery:20260430T000000Z-de1cd0-erp;erp
@@ -392,12 +417,12 @@ hold other work.
 $ csvh history rebuild --plan plan.csv --clone ../prices-fixed --dry
 2026-03-15T00:00:00Z  prices  delivery:20260315T000000Z-e14230-erp  dropped
 2026-04-28T00:00:00Z  prices  delivery:20260428T000000Z-de1cd0-erp  redated  +1 -0 ~2
-rebuilt from eeecd6ee7a on: 5 commit(s) rewritten (dry run: nothing written)
+rebuilt from 14c2cc91da on: 5 commit(s) rewritten (dry run: nothing written)
 
 $ csvh history rebuild --plan plan.csv --clone ../prices-fixed
 2026-03-15T00:00:00Z  prices  delivery:20260315T000000Z-e14230-erp  dropped
-2026-04-28T00:00:00Z  prices  delivery:20260428T000000Z-de1cd0-erp  redated  +1 -0 ~2  (commit c147d1234b)
-rebuilt from eeecd6ee7a on: 5 commit(s) rewritten; the result is in ../prices-fixed
+2026-04-28T00:00:00Z  prices  delivery:20260428T000000Z-de1cd0-erp  redated  +1 -0 ~2  (commit b3b9ecba46)
+rebuilt from 14c2cc91da on: 5 commit(s) rewritten; the result is in ../prices-fixed
 ```
 
 The re-dated delivery's record is renamed after its new date, and the
@@ -406,14 +431,16 @@ dropped one's record is gone:
 ```
 $ cd ../prices-fixed
 $ csvh log
-14910842c9  2026-05-31 00:00  +0 -0 ~1         snapshot 2026-05.csv: +0 -0 ~1  (delivery 20260531T000000Z-85dcf7-erp)
-510ea8dc25  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
-c147d1234b  2026-04-28 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260428T000000Z-de1cd0-erp)
-96e5fb22f4  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
-b2cef8dfbf  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
-fb5519fcb6  2026-01-31 00:00  +3 -0 ~0         csvh: add table prices  (edit)
+fd7b3cb914  2026-05-31 00:00  +0 -0 ~1         snapshot 2026-05.csv: +0 -0 ~1  (delivery 20260531T000000Z-85dcf7-erp)
+c8d51c61c7  2026-05-12 00:00  +0 -0 ~1         update supplier.csv: +0 -0 ~1  (delivery 20260512T000000Z-446047-supplier-x)
+b3b9ecba46  2026-04-28 00:00  +1 -0 ~2         snapshot 2026-04.csv: +1 -0 ~2  (delivery 20260428T000000Z-de1cd0-erp)
+628bd77ce0  2026-03-31 00:00  +0 -1 ~1         snapshot 2026-03.csv: +0 -1 ~1  (delivery 20260331T000000Z-322d8e-erp)
+54ace9dbc7  2026-02-28 00:00  +1 -0 ~1         snapshot 2026-02.csv: +1 -0 ~1  (delivery 20260228T000000Z-dd1b03-erp)
+9afad0b719  2026-01-31 00:00  +3 -0 ~0         snapshot 2026-01.csv: +3 -0 ~0  (delivery 20260131T000000Z-f6ea49-erp)
+d00d3d8f4b  2026-12-16 19:41  +0 -0 ~0         csvh: create table prices  (create)
 
 $ ls .csvh/deliveries/prices
+20260131T000000Z-f6ea49-erp.json
 20260228T000000Z-dd1b03-erp.json
 20260331T000000Z-322d8e-erp.json
 20260428T000000Z-de1cd0-erp.json
@@ -425,7 +452,7 @@ $ csvh check
 ok
 ```
 
-Without the mid-March extract, the March commit `96e5fb22f4` is the same
+Without the mid-March extract, the March commit `628bd77ce0` is the same
 commit as in the original repository again: same parent, same content, same
 id.
 
@@ -443,7 +470,7 @@ date;file;label
 2026-05-20;2026-05-20.csv;erp
 
 $ csvh backfill --manifest erp/more.csv --clone ../prices-may --dry
-csvh: error: cannot rebuild: commit:311f1d8a9012d63375bf6404beafbc26ae641d9f at 311f1d8a90 (Correct name of E-500): cell conflict at key (sku=E-500), column name: the new base has 'Spring washer M8 DIN 127', the commit 'Spring lock washer M8'
+csvh: error: cannot rebuild: commit:1dae34b0b354a4123507b1bf4e84c48ef3f83aa7 at 1dae34b0b3 (Correct name of E-500): cell conflict at key (sku=E-500), column name: the new base has 'Spring washer M8 DIN 127', the commit 'Spring lock washer M8'
 ```
 
 The hand edit changed `E-500`'s name from "Spring washer M8". On top of the

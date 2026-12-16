@@ -10,6 +10,7 @@ from pathlib import Path
 from .. import gitx
 from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, date_format, date_utc,
                        rows_diff, rows_diff_pair_hunks)
+from ..csvio import to_bytes
 from ..store import parse_canonical
 from .errors import DomainError
 from .registry import TableSpec
@@ -32,6 +33,26 @@ class TableState:
 
     def step(self) -> Step:
         return Step(self.commit, self.date, self.delivery)
+
+    def is_empty(self, empty: str) -> bool:
+        """An empty commit of the table: no rows before and after, no delivery.
+
+        ``empty`` is the table's empty content id (``empty_id``). Empty commits,
+        such as a table's ``create``, don't count for its dates (section 5c).
+        """
+        return not self.delivery and self.blob in (None, empty) \
+            and self.parent_blob in (None, empty)
+
+    def kind(self, empty: str) -> str:
+        """``delivery``, ``create`` (the table appears without rows) or ``edit``."""
+        if self.delivery:
+            return "delivery"
+        return "create" if self.parent_blob is None and self.blob == empty else "edit"
+
+
+def empty_id(repo: Repo, spec: TableSpec) -> str:
+    """The content id of the table without rows: its header line."""
+    return gitx.obj_blob_id(repo.git, to_bytes(spec.columns, []))
 
 
 def record_dir(table: str) -> str:
@@ -91,18 +112,27 @@ def state_at(repo: Repo, name: str, epoch: int, rev: str = "HEAD") -> TableState
 
 def last_change(repo: Repo, spec: TableSpec) -> tuple[datetime, str] | None:
     """(date, commit) of the table's last first-parent commit: one that changed
-    its file or added one of its delivery records. Unrelated commits don't count."""
+    its file or added one of its delivery records. Unrelated commits and the
+    table's empty commits (``TableState.is_empty``) don't count."""
     if not gitx.rev_head(repo.git):
         return None
     last = gitx.hist_last_touching(repo.git, "HEAD", spec.path, record_dir(spec.name))
-    return (date_utc(last.date), last.commit) if last is not None else None
+    if last is None:
+        return None
+    empty = empty_id(repo, spec)
+    if repo.content_id(spec.name, last.commit) == empty:   # rare: look closer
+        states = [s for s in table_history(repo, spec.name, ["HEAD"]) if not s.is_empty(empty)]
+        if not states:
+            return None
+        return date_utc(states[-1].date), states[-1].commit
+    return date_utc(last.date), last.commit
 
 
 def require_date(repo: Repo, spec: TableSpec | None, when: datetime, what: str = "--date"
                  ) -> None:
-    """A dated delivery or add: not in the future, and not before the table's last commit.
+    """A dated delivery: not in the future, and not before the table's last commit.
 
-    Dates increase per table (section 5c); ``spec`` is None for a table being added.
+    Dates increase per table (section 5c); ``spec`` None checks only the future.
     """
     if when > datetime.now(timezone.utc):
         raise DomainError(f"{what} {date_format(when)} lies in the future")

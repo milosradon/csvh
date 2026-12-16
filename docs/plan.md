@@ -35,7 +35,7 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
   - a **merge driver** merges by key: a 3-way merge per key and column, with conflicts reported per cell.
 - `.gitattributes` is versioned. The driver definitions belong in `.git/config`, so every clone runs `csvh install` once.
 - **Branching, log, push and clone are plain git.** csvh does not wrap them, apart from table-aware views such as `csvh log -t T` (see 11).
-- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically. Plain `git` doesn't find this repository, so **`csvh git <args>`** runs git on it (commit, branch, switch, log, push, …); it works in both modes. Inside a git work tree, `csvh init` creates no git dir: it prepares `.csvh/` at the top level (`.csvh/.gitignore` and `.csvh/inbox/`, committed with the first `csvh add`) and runs `csvh install`, so incoming files have their ignored place before the first table exists. Running it again only adds what is missing. Commands find the closest repository above the current directory: a standalone root (`.csvh/git`) or a git work tree, whichever comes first.
+- **Standalone (no outer repo):** `csvh init` creates the git dir at `.csvh/git` (`GIT_DIR=.csvh/git`, worktree = root). Everything else behaves identically. Plain `git` doesn't find this repository, so **`csvh git <args>`** runs git on it (commit, branch, switch, log, push, …); it works in both modes. Inside a git work tree, `csvh init` creates no git dir: it prepares `.csvh/` at the top level (`.csvh/.gitignore` and `.csvh/inbox/`, committed with the first `csvh create`) and runs `csvh install`, so incoming files have their ignored place before the first table exists. Running it again only adds what is missing. Commands find the closest repository above the current directory: a standalone root (`.csvh/git`) or a git work tree, whichever comes first.
 
 ### 2. `.csvh/` is a tracked directory of metadata
 - **Location.** There is one `.csvh/` per repository, at the root of the work tree: the outer repo's top level, or the directory where `csvh init` ran in standalone mode. csvh finds it by walking up from the current directory.
@@ -92,6 +92,8 @@ A later "rewrite history" feature can copy the history, change a constant, and r
 
 These can be changed in an ordinary commit: path (`csvh mv`), `keep_originals`, and of course the rows.
 
+**Creating a table defines it; deliveries fill it.** `csvh create <path> --key … (--columns a,b,c | --like F)` fixes the constants above and nothing else: it registers the table, writes the file with only its header (in canonical column order), and commits that, so a new table is empty. `--like F` takes the columns from the header of F and ignores its rows (`--encoding` applies to F). `<path>` must not exist yet; to put a csv that is already there under csvh, move it away, create the table at its path and deliver the file as a snapshot. All rows then arrive by deliveries, the first one included, typically `snapshot`, so every state of the table has a record with provenance, hash and as-of date, and every one of them can be re-dated or moved by `history rebuild`. `create` has no `--date`: a commit in which the table holds no rows, before and after, and that adds no delivery record doesn't count for the table's dates (see 5c).
+
 Fallback cases that are now errors:
 - no git repo (standalone mode creates one anyway),
 - a key change,
@@ -142,7 +144,7 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 | View | Command | Output |
 |---|---|---|
 | table state | `csvh show -t T REV\|--at DATE` | the table at that state, canonical csv on stdout (both storage modes; `--at` takes the last commit on the first-parent line that changed the table and is at or before DATE, see 5c) |
-| commits | `csvh log -t T [A..B] [--changes]` | one line per commit that touched the table: delivery (with id and command) or hand edit, row counts. `--changes` also prints each commit's effective change set |
+| commits | `csvh log -t T [A..B] [--changes]` | one line per commit that touched the table: delivery (with id and command), `create` (the table appears without rows) or hand edit, row counts. `--changes` also prints each commit's effective change set |
 | difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
 | delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
 | row history | `csvh trace -t T --key VALUE… \| --file keys.csv [A..B]` | for each given key, one line per version: commit, date, delivery, `_op`, changed cells. `--key` names one row and repeats; a composite key is given as its values in key order, written as a csv line (`--key 'ZH;A-100'`). `--file` is a csv with the key columns, `-` for stdin. Both can be combined |
@@ -156,7 +158,7 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 ### 5b. Encoding of incoming files
 csvh stores and writes UTF-8 only: the canonical form, conflict files, views and `-o` files. Files that come from outside may be in another encoding, typically cp1252 or Latin-1 from Windows exports. Converting them by hand loses provenance, because the delivery record would hash the converted file instead of the one that arrived. So every command that reads a file the user supplies takes **`--encoding ENC`**, which decodes the file on input. The encoding never reaches history: rows are stored in UTF-8, as always.
 
-- **Where:** `apply`, the row commands, `snapshot`, `add` and `trace --file`. Commands that only read files csvh wrote (`resolve`, the drivers, the clean filter) don't take it.
+- **Where:** `apply`, the row commands, `snapshot`, `trace --file`, and `create --like`. Commands that only read files csvh wrote (`resolve`, the drivers, the clean filter) don't take it.
 - **Values:** any codec name Python knows (`cp1252`, `latin-1`, `iso8859-15`, `utf-16`, …). An unknown name is a usage error (exit code 2). Names are normalized with `codecs.lookup`, so `latin1`, `latin-1` and `ISO-8859-1` are the same. The default is `utf-8`, which accepts a leading BOM as today.
 - **No guessing.** Without `--encoding`, a file that isn't valid UTF-8 is an error that names the position and the fix: `supplier.csv: not valid UTF-8 at byte 1234 (line 57); pass --encoding, e.g. --encoding cp1252`. csvh never detects encodings automatically, because cp1252, Latin-1 and Latin-9 can't be told apart reliably.
 - **Warnings against a wrong choice.** Single-byte encodings decode any bytes, so a wrong `--encoding` gives mojibake instead of an error. csvh warns, and still continues, in two cases:
@@ -164,12 +166,11 @@ csvh stores and writes UTF-8 only: the canonical form, conflict files, views and
   - With `latin-1`, the file contains bytes 0x80–0x9F. They are control characters in Latin-1 but `€`, `‚`, `"` and similar in cp1252: `warning: supplier.csv has bytes 0x80-0x9F, which latin-1 decodes as control characters; did you mean --encoding cp1252?`.
   - `--dry` shows the decoded values, so a delivery can be checked before it is committed.
 - **Provenance.** The delivery record hashes the bytes as they arrived, not their UTF-8 form. `keep_originals` stores those original bytes, so `check` verifies the true original against the recorded hash. The record gets an optional `"encoding"` field in its provenance, written only when the encoding isn't `utf-8`. Older csvh ignores the field and still rebuilds and checks the delivery correctly, because `delivery show` and `check` work from the committed table state and never re-decode the file. So the field needs no new edition (see 13).
-- **`add --encoding`.** A tracked table's working file must be UTF-8, because the clean filter, `status` and the deliveries read it. So `add --encoding ENC` rewrites the working file in place in UTF-8 before tracking it; rows and columns keep their order, as with any `add`. The original bytes are kept in `.csvh/inbox/applied/<file name>` (ignored), and the message says so: `converted products.csv from cp1252 to UTF-8; original kept in .csvh/inbox/applied/products.csv`. Without `--encoding`, `add` on a non-UTF-8 file fails with the same error as a delivery.
 - **Not planned for now:** a per-table default encoding in `tables.json`. It is a new option that changes how files are read, so it would need a new edition (see 13), and typing `--encoding` with each delivery is enough for now.
 
 **Layers.** `csvio` decodes: `read_csv_bytes`, `read_csv_path` and a new `decode(data, encoding, source)` take the encoding, raise `CsvFormatError` with byte offset and line, and return the warnings described above. `domain.deliveries.prepare` passes the encoding through, uses `csvio.decode` instead of its own `_decode`, and puts it into `Provenance`. `workflows` and `entry` add the option and print the warnings. `algebra.Provenance` gets `encoding: str = "utf-8"`, and its json leaves out the default.
 
-**Tests:** a cp1252 fixture with `ä`, `é`, `ß` and `€`, delivered with `--encoding cp1252`, gives the right UTF-8 rows, and the record holds the hash of the cp1252 bytes and `"encoding": "cp1252"`; with `keep_originals`, `check` passes on the stored cp1252 bytes. The same file without `--encoding` fails with the byte and line. Both warnings fire. `add --encoding` rewrites the file and keeps the original in `.csvh/inbox/applied/`. A record without `encoding` still reads as `utf-8`.
+**Tests:** a cp1252 fixture with `ä`, `é`, `ß` and `€`, delivered with `--encoding cp1252`, gives the right UTF-8 rows, and the record holds the hash of the cp1252 bytes and `"encoding": "cp1252"`; with `keep_originals`, `check` passes on the stored cp1252 bytes. The same file without `--encoding` fails with the byte and line. Both warnings fire. A record without `encoding` still reads as `utf-8`.
 
 ### 5c. Dated deliveries and retrospective changes
 Snapshots often exist before csvh is used, or turn up late: extracts whose creation dates and order are known. csvh builds a history from them, and inserts late ones at their place in time, so that `show --at`, `trace` and `timeline` give the dates the data is from and not the day of the import.
@@ -177,10 +178,10 @@ Snapshots often exist before csvh is used, or turn up late: extracts whose creat
 **Retrospective changes are always snapshots** (for now). The history they are inserted into may contain anything: deliveries of every kind, hand edits, and unrelated work in the same repository.
 
 **Dates.**
-- Every delivery and `add` take **`--date DATE`** (ISO 8601 date or date-time; without a zone, UTC). It sets the commit's author and committer date, which all views use.
+- Every delivery takes **`--date DATE`** (ISO 8601 date or date-time; without a zone, UTC). It sets the commit's author and committer date, which all views use.
 - The date is stored in the record's provenance as **`as_of`**. `delivered_at` stays the real time of the import, so the record tells both when the data is from and when it arrived. Older csvh ignores the field and still rebuilds and checks the delivery, so, like `encoding`, it needs no new edition (see 13).
 - With `as_of`, the **record name** starts with `as_of` instead of `delivered_at`. A batch writes many records in the same second, and an unchanged extract has the same hash at two dates; with `as_of` the names sort in the table's commit order. A name that exists already gets a suffix (`-2`, …), as before.
-- **Dates increase per table.** `--date` must not lie before the date of the table's last commit on the first-parent line (the last one that changed it or added one of its records); unrelated commits don't count. A table's history can therefore be built with past dates on top of newer unrelated work, without rewriting anything. An earlier date is the job of `backfill` or `history rebuild` (below), and the error says so. A date in the future is an error.
+- **Dates increase per table.** `--date` must not lie before the date of the table's last commit on the first-parent line (the last one that changed it or added one of its records); unrelated commits don't count, and neither do **empty commits** of the table: commits in which it holds no rows before and after and that add none of its records, such as its `create`. So a table created today can be filled with extracts from 2024, and `show --at` before the first delivery finds no table. A table's history can therefore be built with past dates on top of newer unrelated work, without rewriting anything. An earlier date is the job of `backfill` or `history rebuild` (below), and the error says so. A date in the future is an error.
 - **`show --at DATE`** takes the table's last commit at or before DATE among the commits that changed the table, not among all commits, because unrelated commits may carry any date. Its result is the same as before for histories without dated deliveries.
 
 **The history as a plan file.** `csvh history export [-t T]` writes, for each table, one row per first-parent commit that changed the table or added one of its delivery records:
@@ -193,7 +194,7 @@ date;table;source;label
 - `date`: the commit date. `label`: the delivery's label.
 - `source`:
   - `delivery:<id>`: an existing delivery. Its content comes from history (`delivery show`), so no original file is needed, and it keeps its command.
-  - `commit:<sha>`: a commit that changed the table without a delivery: a hand edit, `add`, or a merge.
+  - `commit:<sha>`: a commit that changed the table's rows without a delivery: a hand edit or a merge. Empty commits (the table's `create`) are left out; a rebuild keeps them where they are, and nothing can be placed before the table's creation.
   - a file path, relative to the plan file: a new snapshot. `export` never writes this form.
 - Rows are ordered by `date` within each table; rows of one table with the same date keep their order in the file. The order between tables doesn't matter, because a plan orders only each table's own commits.
 - `export` writes the tables grouped by name, each in commit order. That is date order whenever the table's dates increase, which `--date` ensures. A table whose old commits carry decreasing dates (e.g. after a rebase) would be reordered by a rebuild; `rebuild --dry` shows it.
@@ -231,10 +232,9 @@ date;table;source;label
 - **All entries after the table's last commit:** they are appended in place, one dated snapshot delivery per entry, in date order. All files are checked first; if a commit fails anyway, the earlier ones stay, and running the manifest again continues.
 - **Any entry before the table's last commit:** `--clone DIR` is required. The manifest is merged into the exported plan and rebuilt as above.
 
-**Building a history from scratch.** `add --date` creates the table at the date of the first extract, and `backfill` appends the rest, in place, also in a repository with newer unrelated work:
+**Building a history from scratch.** `create` defines the empty table, and `backfill` delivers all extracts, the first one included, in place, also in a repository with newer unrelated work:
 ```
-cp extracts/2024-01.csv products.csv
-csvh add products.csv --key id --date 2024-01-31
+csvh create products.csv --key id --like extracts/2024-01.csv
 csvh backfill --manifest history.csv -t products
 ```
 
@@ -275,10 +275,10 @@ src/csvh/
   gitx/       L2g typed git adapter, persistent cat-file --batch  (no table knowledge)
   store/      L2  table storage: file | sharded
   domain/     L3  registry + constants, delivery records, history views, diff/merge services
-  workflows/  L4  add, rm, mv, deliveries, stage/checkout, history views, check, resolve, install
+  workflows/  L4  create, rm, mv, deliveries, stage/checkout, history views, check, resolve, install
   entry/      L5  cli, git drivers (clean/diff/merge), hooks
 ```
-- **Table-management commands are atomic.** `add`, `rm` and `mv` restore the files they changed and unstage everything if their commit fails. `mv` requires the table to be committed and unchanged since HEAD, so its commit is a pure move.
+- **Table-management commands are atomic.** `create`, `rm` and `mv` restore the files they changed and unstage everything if their commit fails. `mv` requires the table to be committed and unchanged since HEAD, so its commit is a pure move.
 - **Imports only go downward.** `algebra` and `csvio` must not import `gitx`, and `store` and `gitx` are siblings above `algebra`, with `store` allowed to use `gitx`. `tests/test_layers.py` parses each module's imports with `ast` and fails if any import goes upward or sideways in a way that isn't allowed. There are no extra dependencies.
 - **Each subpackage exposes its public API in `__init__.py`.** Other layers import only from there, never from a subpackage's internal modules (the test checks this as well).
 - **Git filters start as one process per file** (`filter.csvh.clean = csvh filter-clean %f`). The driver code in `entry` stays a thin wrapper around a `domain` function that takes a path and an input stream and returns canonical bytes. Switching later to the long-running protocol (`filter.<name>.process`) then only changes `entry` and the config that `csvh install` writes.
@@ -335,7 +335,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | setup | `csvh init` | set up csvh and `install`: in a git work tree prepare `.csvh/` (ignore file, inbox); elsewhere create a standalone repository with its git dir in `.csvh/git` |
 | | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
 | | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
-| tables | `csvh add <file> --key … [--storage file\|sharded] [--encoding ENC] [--date DATE]` | start tracking a table; `--encoding` converts the working file to UTF-8 (see 5b); `--date` dates the commit (see 5c) |
+| tables | `csvh create <path> --key … (--columns C,… \| --like F [--encoding ENC]) [--name N] [--storage file\|sharded] [--keep-originals]` | define an empty table (see 4b); fill it with a delivery |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
@@ -403,7 +403,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 **When to bump it.** Whenever an older csvh would read or write the repository wrongly. Never rely on older csvh ignoring something new: `TableSpec.from_json` ignores unknown options today, so a new option that matters is a new edition. Changes that older csvh handles correctly (a new command, a new view, a new output format) don't bump it.
 
 **What csvh supports.** Each release has two constants: `EDITION`, the edition it creates and upgrades to, and `READS`, the editions it can read. `csvh --version` prints both: `csvh 0.3.0 (edition 3, reads 1-3)`. csvh keeps reading every edition it ever wrote, so old history stays readable without rewriting it.
-- **Working state** (deliveries, `add`, `rm`, `mv`, the clean filter, the merge driver, `resolve`): needs the repository's current edition to be one csvh can write. A newer edition stops with `csvh: error: .csvh/tables.json is edition 4; this csvh reads up to edition 3: upgrade csvh` (exit code 5). An older one: csvh also writes the **previous** edition (`EDITION - 1`), so a team can update csvh on every machine first and upgrade the repository later. Anything older stops with `run 'csvh upgrade'`.
+- **Working state** (deliveries, `create`, `rm`, `mv`, the clean filter, the merge driver, `resolve`): needs the repository's current edition to be one csvh can write. A newer edition stops with `csvh: error: .csvh/tables.json is edition 4; this csvh reads up to edition 3: upgrade csvh` (exit code 5). An older one: csvh also writes the **previous** edition (`EDITION - 1`), so a team can update csvh on every machine first and upgrade the repository later. Anything older stops with `run 'csvh upgrade'`.
 - **History** (`show`, `diff`, `log`, `trace`, `timeline`, `compare`, `check`, `delivery show`): each commit is read under the edition its own `tables.json` states. A commit whose edition isn't in `READS` stops the view with the same error.
 - **Delivery records** have no version of their own: they are in the edition of the commit whose tree holds them. `csvh upgrade` converts the records in the tree along with everything else, and `check` replays a delivery on the commit that made it, so it always reads the record in that commit's edition.
 - The clean filter never fails (see 10). On an edition it can't write, it stages the file unchanged with the warning; the pre-commit hook then refuses the commit.
@@ -427,7 +427,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 
 ## Phases
 1. **Core:** `csvio` and `algebra`: key-sorted canonical form, external sort, pairing hunks into row changes, streaming apply, the change set and delivery record model, row versions (for `trace`/`timeline`), the 3-way merge, and the layer test. Pure library, fully unit-tested.
-2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `add` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
+2. **Git integration:** `install` (drivers, hooks, missing-driver warning), `check`, `.gitattributes`, the clean filter and diff driver, `tables.json`, `create` / `rm` / `mv` / `tables`, `-t`, `status`, `show`, `diff` (all formats), output formats + pager + colour + `.csvh/out/`, `log`, `compare`, `trace`, `timeline`, `commit -- paths`.
 3. **Standalone mode** (`.csvh/git`).
 4. **Deliveries:** `apply`, the row commands, `snapshot` (one commit each, `--dry`), `.csvh/inbox/` and the not-ignored warning, delivery records, `delivery show`, `log --changes`, delivery columns in `trace`/`timeline`, and the delivery part of `check`.
 5. **Merge driver:** 3-way merge by key, with a conflict format.
@@ -441,6 +441,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
    4. Replay in `algebra`; rewriting commits and the local clone in `gitx`.
    5. `history rebuild --clone`, and `backfill` with entries before the table's last commit on top of it.
    6. Update CLAUDE.md, the README and the plugin's references.
+10. **`create` replaces `add`** (4b): an empty table from `--columns` or `--like`; empty commits don't count for a table's dates, `history export` leaves them out, and `rebuild` places nothing before a table's creation. `add` is removed; the docs, examples and the plugin follow.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
@@ -452,4 +453,4 @@ None at the moment.
 
 **Settled: editions (13).** A newer csvh also writes the previous edition, and it reads every edition it ever wrote. The count starts at edition 1, because csvh hasn't been in use: no compatibility with the development formats (`"format": 2` in `tables.json`, `"format": 1` in delivery records).
 
-**Settled: no migration from v1.** v1 was never released, so v2 doesn't read v1's bare `.csvh` repos. `csvh init` / `csvh add` stop with a clear error if `.csvh/HEAD` exists (a v1 repo); the fix is to remove it and add the tables again.
+**Settled: no migration from v1.** v1 was never released, so v2 doesn't read v1's bare `.csvh` repos. `csvh init` / `csvh create` stop with a clear error if `.csvh/HEAD` exists (a v1 repo); the fix is to remove it and create the tables again.

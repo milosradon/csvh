@@ -1,6 +1,6 @@
 import json
 
-from conftest import git
+from conftest import git, make_table
 
 from csvh.gitx import diff_parse_unified
 
@@ -12,8 +12,15 @@ def test_parse_unified():
         [(2, ("old",), 2, ("new", "more")), (5, (), 7, ("add",))]
 
 
-def test_add(repo):
-    assert git("log", "--format=%s", cwd=repo).stdout.strip() == "csvh: add table people"
+def test_create(repo, run):
+    lines = run("log")[1].splitlines()
+    assert lines[-1].endswith("csvh: create table people  (create)") and "+0 -0 ~0" in lines[-1]
+    assert "(delivery " in lines[0]
+    assert [i["kind"] for i in json.loads(run("log", "--format", "json")[1])] == \
+        ["delivery", "create"]
+    log = git("log", "--format=%s", cwd=repo).stdout.splitlines()
+    assert log[1] == "csvh: create table people" and log[0].startswith("snapshot ")
+    assert git("show", "HEAD~1:data/people.csv").stdout == "age;id;name\n"     # empty
     assert git("show", "HEAD:data/people.csv").stdout == "age;id;name\n10;1;a\n20;2;b\n"
     assert "/data/people.csv filter=csvh diff=csvh" in (repo / ".gitattributes").read_text()
     assert "out/" in (repo / ".csvh/.gitignore").read_text()
@@ -22,18 +29,37 @@ def test_add(repo):
     assert reg["tables"]["people"]["columns"] == ["age", "id", "name"]
     assert (repo / ".git/hooks/pre-commit").exists() and (repo / ".git/hooks/pre-push").exists()
     assert git("config", "filter.csvh.smudge").stdout.strip() == "cat"
-    # the working file keeps the user's order
-    assert (repo / "data/people.csv").read_text() == "id;name;age\n2;b;20\n1;a;10\n"
 
 
-def test_add_errors(repo, run):
-    (repo / "x.csv").write_text("a;b\n1;2\n1;3\n")
-    code, _, err = run("add", "x.csv", "--key", "a")
-    assert code == 1 and "duplicate key" in err
-    code, _, err = run("add", "data/people.csv", "--key", "id", "--name", "p2")
-    assert code == 1 and "already table" in err
-    code, _, err = run("add", "x.csv", "--key", "zz")
+def test_create_like(repo, run):
+    (repo / "ex.csv").write_text("sku;Pr\xe4is\nA;1\n", encoding="cp1252")
+    code, _, err = run("create", "p.csv", "--key", "sku", "--like", "ex.csv")
+    assert code == 1 and "--encoding" in err
+    code, out, err = run("create", "p.csv", "--key", "sku", "--like", "ex.csv",
+                         "--encoding", "cp1252")
+    assert code == 0, err
+    assert "created table p" in out and "csvh snapshot -t p" in out
+    assert (repo / "p.csv").read_text() == "Pr\xe4is;sku\n"             # header only, UTF-8
+    assert "ex.csv" not in git("show", "--name-only", "HEAD", cwd=repo).stdout
+
+
+def test_create_errors(repo, run):
+    (repo / "x.csv").write_text("a;b\n1;2\n")
+    code, _, err = run("create", "x.csv", "--key", "a", "--columns", "a,b")
+    assert code == 1 and "already exists" in err and "csvh snapshot" in err
+    code, _, err = run("create", "data/p2.csv", "--key", "id", "--columns", "id,v",
+                       "--name", "people")
+    assert code == 1 and "already" in err
+    code, _, err = run("create", "y.csv", "--key", "zz", "--columns", "a,b")
     assert code == 1 and "key column" in err
+    code, _, err = run("create", "y.csv", "--key", "a", "--columns", "a,b,a")
+    assert code == 1 and "duplicate column" in err
+    code, _, err = run("create", "y.csv", "--key", "a", "--columns", "a,,b")
+    assert code == 1 and "non-empty" in err
+    code, _, err = run("create", "y.csv", "--key", "a", "--like", "nope.csv")
+    assert code == 1 and "not found" in err
+    assert not (repo / "y.csv").exists()
+    assert git("status", "--porcelain", "--untracked-files=no", cwd=repo).stdout == ""
 
 
 def test_reorder_is_clean(repo, run):
@@ -64,7 +90,7 @@ def test_invalid_working_file_status_and_commit(repo, run):
     assert "invalid: duplicate key" in run("status")[1]
     p = git("commit", "-qam", "dup", cwd=repo, check=False)
     assert p.returncode != 0 and "pre-commit refused" in p.stderr
-    assert git("log", "--format=%s", cwd=repo).stdout.count("\n") == 1
+    assert git("log", "--format=%s", cwd=repo).stdout.count("\n") == 2
 
 
 def test_log_show_trace_timeline(repo, run):
@@ -115,9 +141,8 @@ def test_trace_by_composite_key(tmp_path, run, monkeypatch):
     d = tmp_path / "w"
     d.mkdir()
     git("init", "-q", "-b", "main", cwd=d)
-    (d / "stock.csv").write_text('site;sku;qty\nZH;A-100;5\nBE;A-100;7\nZH;"B;1";2\n')
     monkeypatch.chdir(d)
-    assert run("add", "stock.csv", "--key", "site,sku")[0] == 0
+    make_table(run, "stock.csv", "site,sku", 'site;sku;qty\nZH;A-100;5\nBE;A-100;7\nZH;"B;1";2\n')
     out = run("trace", "--key", "ZH;A-100")[1]
     assert "site=ZH" in out and "BE" not in out
     assert "B;1" in run("trace", "--key", 'ZH;"B;1"')[1]              # quoted like csv
@@ -141,7 +166,7 @@ def test_compare(repo, run):
     git("commit", "-qam", "f1", cwd=repo)
     git("switch", "-q", "main", cwd=repo)
     out = run("compare", "main", "feat")[1]
-    assert "common history: 1 state(s)" in out and "0 later state(s) in main, 1 in feat" in out
+    assert "common history: 2 state(s)" in out and "0 later state(s) in main, 1 in feat" in out
 
 
 def test_mv_and_rm(repo, run):
@@ -150,7 +175,7 @@ def test_mv_and_rm(repo, run):
     assert (repo / "people/p.csv").exists() and not (repo / "data/people.csv").exists()
     assert "/people/p.csv filter=csvh diff=csvh" in (repo / ".gitattributes").read_text()
     assert git("status", "--porcelain", cwd=repo).stdout == ""
-    assert len(run("log")[1].splitlines()) == 1          # moving doesn't change content
+    assert len(run("log")[1].splitlines()) == 2          # moving doesn't change content
     code, _, _ = run("rm")
     assert code == 0 and "people/p.csv" not in (repo / ".gitattributes").read_text()
     assert "no tables yet" in run("status")[1]
@@ -260,7 +285,10 @@ def test_merge_commit_is_not_a_delivery(repo, run):
     git("merge", "-q", "--no-ff", "-m", "merge b", "b", cwd=repo)
     log = run("log")[1].splitlines()
     assert "merge b" in log[0] and "(edit)" in log[0]
-    assert all(r.endswith(";") for r in run("timeline")[1].splitlines()[1:])   # no _delivery
+    merge = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+    rows = [r.split(";") for r in run("timeline")[1].splitlines()[1:]]
+    merged = [r for r in rows if r[-3] == merge]
+    assert merged and all(r[-1] == "" for r in merged)                       # no _delivery
 
 
 def test_diff_driver_falls_back_on_invalid_utf8(repo, run, tmp_path):

@@ -30,8 +30,10 @@ def dates(repo, path):
 
 
 def build(repo, run):
-    (repo / "p.csv").write_text("id;v\n1;a\n2;b\n")
-    code, _, err = run("add", "p.csv", "--key", "id", "--date", "2024-01-31")
+    code, _, err = run("create", "p.csv", "--key", "id", "--columns", "id,v")   # dated now
+    assert code == 0, err
+    (repo / "jan.csv").write_text("id;v\n1;a\n2;b\n")
+    code, _, err = run("snapshot", "--file", "jan.csv", "--date", "2024-01-31")
     assert code == 0, err
     (repo / "feb.csv").write_text("id;v\n1;A\n2;b\n3;c\n")
     code, _, err = run("snapshot", "--file", "feb.csv", "--date", "2024-02-29", "--label", "erp")
@@ -43,17 +45,19 @@ def build(repo, run):
 
 def test_history_from_scratch_on_top_of_newer_work(busy, run):
     build(busy, run)
-    got = dates(busy, "p.csv")
+    created, *got = dates(busy, "p.csv")
+    assert created[2] == "csvh: create table p" and not created[0].startswith("2024")
     assert [(a[:10], c[:10]) for a, c, _ in got] == [
         ("2024-01-31", "2024-01-31"), ("2024-02-29", "2024-02-29"), ("2024-03-31", "2024-03-31")]
     assert date_utc(got[2][1]) == date_utc("2024-03-31T17:00:00Z")
 
     recs = sorted((busy / ".csvh" / "deliveries" / "p").glob("*.json"))
-    assert [r.name[:16] for r in recs] == ["20240229T000000Z", "20240331T170000Z"]
-    feb = json.loads(recs[0].read_text())["provenance"]
+    assert [r.name[:16] for r in recs] == ["20240131T000000Z", "20240229T000000Z",
+                                           "20240331T170000Z"]
+    feb = json.loads(recs[1].read_text())["provenance"]
     assert feb["as_of"] == "2024-02-29T00:00:00Z"
     assert not feb["delivered_at"].startswith("2024")      # the real time of the import
-    assert recs[0].name.endswith("-erp.json")
+    assert recs[1].name.endswith("-erp.json")
 
     # show --at looks at the table's own commits, not at the newer unrelated one
     assert run("show", "--at", "2024-02-15")[1] == "id;v\n1;a\n2;b\n"
@@ -115,3 +119,20 @@ def test_date_parsing():
     assert date_format(date_utc("2024-03-31T17:00:00Z")) == "2024-03-31T17:00:00Z"
     with pytest.raises(ValueError):
         date_utc("yesterday")
+
+
+def test_empty_commits_dont_count_but_an_emptied_table_does(busy, run):
+    assert run("create", "p.csv", "--key", "id", "--columns", "id,v")[0] == 0
+    (busy / "a.csv").write_text("id;v\n1;a\n")
+    assert run("snapshot", "--file", "a.csv", "--date", "2024-01-31")[0] == 0   # before create
+    (busy / "d.csv").write_text("id\n1\n")
+    assert run("delete", "--file", "d.csv", "--date", "2024-02-29")[0] == 0     # now empty
+    code, _, err = run("snapshot", "--file", "a.csv", "--date", "2024-02-01")
+    assert code == 1 and "lies before the last commit of table p (2024-02-29" in err
+    # a table that never held rows has no date floor, even after more empty commits
+    assert run("create", "q.csv", "--key", "k", "--columns", "k")[0] == 0
+    (busy / "q.csv").write_text("k\n")
+    git("commit", "-q", "--allow-empty", "-m", "nothing", cwd=busy)
+    (busy / "b.csv").write_text("k\nx\n")
+    assert run("snapshot", "-t", "q", "--file", "b.csv", "--date", "2020-01-01")[0] == 0
+    assert run("show", "-t", "q", "--at", "2020-06-01")[1] == "k\nx\n"
