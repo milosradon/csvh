@@ -195,7 +195,8 @@ date;table;source;label
   - `delivery:<id>`: an existing delivery. Its content comes from history (`delivery show`), so no original file is needed, and it keeps its command.
   - `commit:<sha>`: a commit that changed the table without a delivery: a hand edit, `add`, or a merge.
   - a file path, relative to the plan file: a new snapshot. `export` never writes this form.
-- Rows are ordered by `date`. Rows with the same date keep their order in the file.
+- Rows are ordered by `date` within each table; rows of one table with the same date keep their order in the file. The order between tables doesn't matter, because a plan orders only each table's own commits.
+- `export` writes the tables grouped by name, each in commit order. That is date order whenever the table's dates increase, which `--date` ensures. A table whose old commits carry decreasing dates (e.g. after a rebase) would be reordered by a rebuild; `rebuild --dry` shows it.
 - Optional `encoding` column, for file sources. A `kind` column is reserved for change-set files later and is an error for now, as is any other unknown column.
 
 **`csvh history rebuild --plan P --clone DIR [--dry]`** builds the history the plan describes, in a new clone; the repository it runs in is never changed. In the plan you can move or re-date a delivery (change its `date`), drop one (delete its row), or add snapshot files.

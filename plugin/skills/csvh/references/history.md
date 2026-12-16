@@ -108,6 +108,26 @@ or `T < _valid_to`). Timestamps are ISO 8601 with offset.
 Rebuilds a delivered change set from its record. See
 [deliveries.md](deliveries.md#delivery-records).
 
+## history export
+
+The history as a plan: one row per first-parent commit that changed the
+table or added one of its delivery records. Unrelated commits aren't listed.
+Without `-t`, every table, grouped by name; within a table, commit order.
+
+```
+$ csvh history export -t products
+date;table;source;label
+2024-01-31T00:00:00Z;products;commit:12d4486a5d84e3c67bb55f32cadce389e38f5319;
+2024-02-29T00:00:00Z;products;delivery:20240229T000000Z-afa4d4-erp;erp
+2024-03-31T00:00:00Z;products;delivery:20240331T000000Z-511f15-erp;erp
+2026-12-16T03:09:07Z;products;commit:f20060ea66c9bf60d11218c3a88335338d17f002;
+```
+
+`date` is the commit date (UTC). `source` is `delivery:<id>` for a delivery,
+or `commit:<sha>` for anything else that changed the table (`add`, a hand
+edit, a merge). `--format json|table` available. Rebuilding a history from
+an edited plan is not supported yet.
+
 ## compare
 
 Lines up the first-parent histories of two revisions **by content**. Commit

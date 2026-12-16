@@ -82,6 +82,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | | `csvh trace --key ID` | the history of particular rows (`--key` repeats; `--file KEYS.csv` for many) |
 | | `csvh timeline` | the whole history as one table of row versions |
 | | `csvh compare A B` | compare two histories by content |
+| | `csvh history export` | the history as a plan: one row per delivery or other commit of a table |
 | | `csvh check [A..B]` | validate the committed history |
 | merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
 

@@ -11,6 +11,7 @@ from .editions import EDITION, INSTALL_LEVEL, READS, WRITES, describe as describ
 from .errors import ConstantViolation, DomainError, EditionError
 from .history import (WORKING, TableState, deliveries_by_commit, diff, diff_blobs, read_blob,
                       last_change, require_date, state_at, steps, table_history)
+from .plan import export_plan
 from .registry import Registry, TableSpec, check_name, check_path, merge_registries
 from .repo import (ATTRIBUTES, CSVH, DELIVERIES, GITIGNORE, INSTALL_KEY, ORIGINALS, TABLES, Repo,
                    attribute_line)
@@ -22,7 +23,7 @@ __all__ = [
     "ROW_COMMANDS", "TABLES", "WORKING", "DeliveryRef", "Prepared",
     "deliveries_by_commit", "delivered", "find_delivery", "load_record", "prepare",
     "record_files", "verify", "read_snapshot",
-    "ManifestEntry", "applied_deliveries", "read_manifest",
+    "ManifestEntry", "applied_deliveries", "read_manifest", "export_plan",
     "Comparison", "ConstantViolation", "DomainError", "Problem", "Registry", "Repo", "State",
     "TableSpec", "TableState",
     "attribute_line", "blob_problem", "check_commits", "check_name", "check_path",

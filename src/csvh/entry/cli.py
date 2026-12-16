@@ -292,6 +292,14 @@ def cmd_timeline(args) -> int:
     return EXIT_OK
 
 
+def cmd_history_export(args) -> int:
+    repo = _repo()
+    header, rows = wf.history_export(repo, args.table)
+    with _sink(args, repo) as sink:
+        write_rows(sink, header, rows, args.format)
+    return EXIT_OK
+
+
 def cmd_compare(args) -> int:
     repo = _repo()
     spec, c = wf.compare_view(repo, args.table, args.rev_a, args.rev_b)
@@ -555,6 +563,17 @@ def build_parser() -> argparse.ArgumentParser:
                                                       "write nothing")
     encoding_option(s, "the encoding of the listed files (default utf-8; the manifest's "
                        "encoding column overrides it)")
+
+    s = cmd("history", None, "the history as a plan file (see docs/plan.md, 5c)")
+    hsub = s.add_subparsers(dest="history_command", required=True, metavar="SUBCOMMAND")
+    s = hsub.add_parser("export", help="write the history as a plan: one row per commit that "
+                                       "changed the table",
+                        description="write the history of a table (default: every table) as a "
+                                    "plan: date;table;source;label, one row per commit that "
+                                    "changed the table")
+    s.set_defaults(func=cmd_history_export)
+    s.add_argument("-t", "--table", help="table name (default: every table)")
+    out(s, ("csv", "json", "table"), "csv")
 
     s = cmd("delivery", None, "work with deliveries")
     dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")
