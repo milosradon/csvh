@@ -200,8 +200,8 @@ date;table;source;label
 - Optional `encoding` column, for file sources. A `kind` column is reserved for change-set files later and is an error for now, as is any other unknown column.
 
 **`csvh history rebuild --plan P --clone DIR [--dry]`** builds the history the plan describes, in a new clone; the repository it runs in is never changed. In the plan you can move or re-date a delivery (change its `date`), drop one (delete its row), or add snapshot files.
-1. **Check everything first**, so nothing is written when one entry fails:
-   - every file source is read and checked like a `snapshot` delivery (format, encoding, columns, unique keys);
+1. **Check the plan first**:
+   - every file source exists; its content is checked like a `snapshot` delivery (format, encoding, columns, unique keys) when it is replayed, and a failure then removes DIR again, so nothing is left behind;
    - every `delivery:` id exists on the first-parent line of HEAD;
    - every `commit:` row of the export is still present, with its date unchanged. Such commits may carry other work, so they stay where they are; moving or dropping them comes later;
    - each table exists at the date of its entries, and two entries of one table on the same date and source are not allowed twice.
@@ -214,12 +214,13 @@ date;table;source;label
 | snapshot (file or `delivery:`) | the snapshot's rows |
 | change-set delivery | its **delivered** change set applied to the new parent, with its command and the strict checks (an `insert` of an existing key fails) |
 | hand edit | 3-way merge by key: base = its old parent, ours = its new parent, theirs = the commit. Only the cells it changed carry over |
-| merge commit | unchanged if the parents carry the same table content; otherwise the rebuild is refused (for now) |
+| merge commit that changed the table | like a hand edit: what it changed compared with its first parent is merged per cell. Its other parents stay as they are; only the first-parent line is rewritten |
 | anything else | the parent's content, carried forward |
 
    From the first snapshot after the last change, the table's content is the same as before, and only the record files differ.
 5. **Write each new commit** from its old tree, with the table's paths (the file, or the shards) and its records in `.csvh/deliveries/<table>/` replaced. Message, author and both dates are kept; moved deliveries and new entries get their plan date. A moved delivery keeps its record, with `as_of` set to the new date and the name following it; `delivered_at` and the hash stay. A dropped delivery's record is gone. Signatures are lost, because the commits are new.
-6. **Write the clone**: `git clone --local --no-checkout` into a temporary folder next to DIR, set the current branch to the rebuilt tip there, check it out, and run `csvh install` (a fresh clone has no drivers; without the clean filter its next commit would store an unsorted table). Then rename the folder to DIR, which must not exist yet. On any failure the temporary folder is removed. In standalone mode the clone is standalone as well (`DIR/.csvh/git`). Other branches and tags in the clone still point at the old commits.
+6. **Write the clone**: `git clone --local --no-checkout` into DIR, which must not exist yet (objects are hardlinked where possible, else copied). All new objects are written in the clone, so the repository itself doesn't change at all. Then set the current branch to the rebuilt tip there, check it out, and run `csvh install` (a fresh clone has no drivers; without the clean filter its next commit would store an unsorted table). On any failure DIR is removed. `--dry` works in a temporary clone and removes it. In standalone mode the clone is standalone as well (`DIR/.csvh/git`). Other branches and tags in the clone still point at the old commits. A detached HEAD is refused.
+7. **Messages** of kept and moved commits stay as they were, also where the row counts in a generated message no longer match; `log` computes the counts itself. New snapshots get the generated message, and the identity git would use now, dated with the plan date.
 
 **Failure** aborts the whole rebuild and names the commit, the delivery, the key and the reason, e.g. `cannot rebuild: insert 20240712T000000Z-1c2d3e-erp at a1b2c3d: key B already exists`. With only snapshots added or moved, the replay of snapshots and hand edits rarely fails; strict change-set deliveries and per-cell conflicts in hand edits can. Resolving single rows comes later.
 
@@ -239,7 +240,7 @@ csvh backfill --manifest history.csv -t products
 
 **Pushing.** Rebuilding gives every commit from the start point on a new hash, including unrelated commits by others. Replacing the shared history with the clone means a force push, and everyone else has to reset onto it. If retrospective changes are frequent after pushing, keep the table out of the shared repository and use standalone mode for it, so only its own history is rewritten.
 
-**Later:** rebuilding in place (with guards against rewriting what other refs contain, a backup ref, and a compare-and-swap of HEAD), change-set files in plans, moving and dropping hand edits, merges that involve the table, and the rewrite of a table's constants (see 4b), which is a rebuild with a transformation of every state.
+**Later:** rebuilding in place (with guards against rewriting what other refs contain, a backup ref, and a compare-and-swap of HEAD), change-set files in plans, moving and dropping hand edits, and the rewrite of a table's constants (see 4b), which is a rebuild with a transformation of every state.
 
 **Layers.**
 - `algebra`: replaying a delivered change set on another base, and the 3-way merge of one commit's change; both build on the existing apply and merge. The plan model (entries, ordering, comparison with the current history) is pure.

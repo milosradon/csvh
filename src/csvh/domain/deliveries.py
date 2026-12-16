@@ -121,6 +121,11 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     return Prepared(spec, record, keys_file, summary, changes, write_to, data, warnings)
 
 
+def record_bytes(record: DeliveryRecord) -> bytes:
+    """The record file's content."""
+    return (json.dumps(record.to_json(), indent=2, sort_keys=True) + "\n").encode()
+
+
 def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
     """Files to commit with a delivery: {path relative to root: bytes}."""
     d = record_dir(p.spec.name)
@@ -129,8 +134,7 @@ def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
     while (repo.root / d / f"{name}.json").exists():
         name = f"{p.record.name}-{n}"
         n += 1
-    files = {f"{d}/{name}.json":
-             (json.dumps(p.record.to_json(), indent=2, sort_keys=True) + "\n").encode()}
+    files = {f"{d}/{name}.json": record_bytes(p.record)}
     if p.keys_file is not None:
         files[f"{d}/{name}.keys.csv"] = to_bytes(*p.keys_file)
     if p.spec.keep_originals:

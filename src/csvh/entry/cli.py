@@ -154,9 +154,11 @@ def cmd_deliver(args) -> int:
 def cmd_backfill(args) -> int:
     repo = _repo()
     manifest = input_path(repo, args.manifest)
-    items = wf.backfill(repo, manifest, args.table, dry=args.dry, encoding=args.encoding,
-                        source=args.manifest)
-    counts = {"new": 0, "applied": 0, "delivered": 0}
+    items, rebuilt = wf.backfill(repo, manifest, args.table, dry=args.dry,
+                                 encoding=args.encoding, source=args.manifest,
+                                 clone=Path(args.clone) if args.clone else None,
+                                 install_command=install_command())
+    counts = {"new": 0, "past": 0, "applied": 0, "delivered": 0}
     for i in items:
         warn_if_unignored(repo, i.entry.path)
         for w in i.warnings:
@@ -165,10 +167,15 @@ def cmd_backfill(args) -> int:
         head = f"{date_format(i.entry.when)}  {i.spec.name}  {i.entry.file}"
         if i.status == "applied":
             print(f"{head}  already applied ({i.name})")
-        else:
+        elif rebuilt is None:
             commit = f" (commit {i.commit[:10]})" if i.commit else ""
             print(f"{head}  {i.summary}  {i.name}{commit}")
-    if args.dry:
+    if rebuilt is not None:
+        _print_rebuilt(rebuilt, args.clone, args.dry)
+        n = counts["new"] + counts["past"]
+        print(f"{n} {'to deliver' if args.dry else 'delivered'} into the clone, "
+              f"{counts['applied']} already applied")
+    elif args.dry:
         print(f"{counts['new']} to deliver, {counts['applied']} already applied "
               f"(dry run: nothing written)")
     else:
@@ -298,6 +305,30 @@ def cmd_history_export(args) -> int:
     with _sink(args, repo) as sink:
         write_rows(sink, header, rows, args.format)
     return EXIT_OK
+
+
+def cmd_history_rebuild(args) -> int:
+    repo = _repo()
+    plan = input_path(repo, args.plan)
+    r = wf.history_rebuild(repo, plan, Path(args.clone) if args.clone else None, dry=args.dry,
+                           encoding=args.encoding, source=args.plan,
+                           install_command=install_command())
+    _print_rebuilt(r, args.clone, args.dry)
+    return EXIT_OK
+
+
+def _print_rebuilt(r, clone: str | None, dry: bool) -> None:
+    for s in r.steps:
+        counts = f"  {s.summary}" if s.summary is not None else ""
+        commit = f"  (commit {s.commit[:10]})" if s.commit and not dry else ""
+        print(f"{s.date}  {s.table}  {s.source}  {s.action}{counts}{commit}")
+    if r.start is None and not r.steps:
+        what = "the plan matches the history: nothing to rebuild"
+    elif r.start is None:
+        what = "new commits appended at the tip"
+    else:
+        what = f"rebuilt from {r.start[:10]} on: {r.rewritten} commit(s) rewritten"
+    print(f"{what} (dry run: nothing written)" if dry else f"{what}; the result is in {clone}")
 
 
 def cmd_compare(args) -> int:
@@ -563,6 +594,10 @@ def build_parser() -> argparse.ArgumentParser:
                                                       "write nothing")
     encoding_option(s, "the encoding of the listed files (default utf-8; the manifest's "
                        "encoding column overrides it)")
+    s.add_argument("--clone", metavar="DIR",
+                   help="needed when an entry lies before its table's last commit: build "
+                        "the rewritten history in this new folder; this repository doesn't "
+                        "change")
 
     s = cmd("history", None, "the history as a plan file (see docs/plan.md, 5c)")
     hsub = s.add_subparsers(dest="history_command", required=True, metavar="SUBCOMMAND")
@@ -574,6 +609,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_history_export)
     s.add_argument("-t", "--table", help="table name (default: every table)")
     out(s, ("csv", "json", "table"), "csv")
+    s = hsub.add_parser("rebuild", help="build the history a plan describes, in a new clone",
+                        description="build the history a plan describes (date;table;source"
+                                    "[;label][;encoding]) in a new clone; this repository "
+                                    "doesn't change")
+    s.set_defaults(func=cmd_history_rebuild)
+    s.add_argument("--plan", required=True, help="the plan file (file sources are relative "
+                                                 "to it)")
+    s.add_argument("--clone", metavar="DIR", help="new folder for the rebuilt clone")
+    s.add_argument("--dry", action="store_true", help="rebuild in a temporary clone, report, "
+                                                      "and remove it")
+    encoding_option(s, "the default encoding of snapshot files in the plan")
 
     s = cmd("delivery", None, "work with deliveries")
     dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")

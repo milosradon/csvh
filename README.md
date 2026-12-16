@@ -73,7 +73,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | deliveries | `csvh insert\|update\|upsert\|delete --file F` | change set with one operation (`append` = `insert`) |
 | | `csvh apply --file F` | change set with an `_op` column per row |
 | | `csvh snapshot --file F` | replace the whole table |
-| | `csvh backfill --manifest M` | deliver dated snapshots listed in a csv, oldest first |
+| | `csvh backfill --manifest M [--clone DIR]` | deliver dated snapshots listed in a csv, oldest first; older ones go into a rebuilt clone |
 | | `csvh delivery show ID` | rebuild a delivered change set |
 | working file | `csvh status` | per table: clean, changed, or pending conflicts |
 | history | `csvh log [REV…] [--changes]` | commits that changed the table, with row counts |
@@ -83,6 +83,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | | `csvh timeline` | the whole history as one table of row versions |
 | | `csvh compare A B` | compare two histories by content |
 | | `csvh history export` | the history as a plan: one row per delivery or other commit of a table |
+| | `csvh history rebuild --plan P --clone DIR` | build the history an edited plan describes in a new clone (insert, move, drop deliveries) |
 | | `csvh check [A..B]` | validate the committed history |
 | merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
 

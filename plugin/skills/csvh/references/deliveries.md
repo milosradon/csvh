@@ -132,9 +132,12 @@ $ csvh backfill --manifest history.csv
 - An entry whose date and content are already in the history is skipped
   (`already applied`), so a manifest can grow and be run again. A different
   file for a date that already has a delivery is an error.
-- Dates must not lie before the table's last commit; unrelated commits don't
-  count, so this works on top of newer work in the repository. Inserting into
-  the past is not supported yet.
+- Entries after the table's last commit are appended in place; unrelated
+  commits don't count, so this works on top of newer work in the repository.
+- An entry before the table's last commit rewrites history: it needs
+  `--clone DIR`, and the result is built in that new clone (see
+  `history rebuild` in [history.md](history.md)); this repository doesn't
+  change.
 - `-t TABLE` is the table for entries without a `table` column (default: the
   only table).
 

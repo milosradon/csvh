@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Mapping
@@ -249,6 +250,28 @@ def repo_path(repo: GitRepo, name: str) -> Path:
     return p if p.is_absolute() else repo.cwd / p
 
 
+def repo_git_dir(repo: GitRepo) -> Path:
+    return Path(run_text(repo, "rev-parse", "--absolute-git-dir").strip())
+
+
+def repo_clone_local(source: Path, dest: Path, bare: bool = False) -> None:
+    """``git clone --local`` of a repository (its git dir or work tree) into dest.
+
+    Without ``bare`` nothing is checked out (``--no-checkout``). Objects are
+    hardlinked where the filesystem allows it, else copied.
+    """
+    args = ["git", "clone", "--quiet", "--local", "--bare" if bare else "--no-checkout",
+            str(source), str(dest)]
+    p = subprocess.run(args, env=_clean_env(), capture_output=True)
+    if p.returncode != 0:       # hardlinks not possible (another filesystem): copy
+        shutil.rmtree(dest, ignore_errors=True)
+        p = subprocess.run(args[:4] + ["--no-hardlinks"] + args[4:], env=_clean_env(),
+                           capture_output=True)
+    if p.returncode != 0:
+        err = p.stderr.decode(errors="replace").strip()
+        raise GitError(f"git clone failed: {err}" if err else "git clone failed")
+
+
 def repo_busy(repo: GitRepo) -> bool:
     """A merge, cherry-pick, revert or rebase is in progress."""
     return any(repo_path(repo, n).exists() for n in
@@ -270,6 +293,16 @@ def rev_resolve(repo: GitRepo, rev: str) -> str:
     if p.returncode != 0:
         raise GitError(f"unknown revision: {rev}")
     return p.stdout.decode().strip()
+
+
+def rev_branch(repo: GitRepo) -> str | None:
+    """The checked-out branch (short name), None on a detached HEAD."""
+    p = run(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    return p.stdout.decode().strip() or None
+
+
+def rev_set_branch(repo: GitRepo, branch: str, commit: str) -> None:
+    run(repo, "update-ref", f"refs/heads/{branch}", commit)
 
 
 def rev_head(repo: GitRepo) -> str | None:
@@ -332,6 +365,13 @@ def hist_last_touching(repo: GitRepo, rev: str, *paths: str) -> LogEntry | None:
         return None
     sha, date, parents, subject = text.split("\x00", 3)
     return LogEntry(sha, date, subject, tuple(parents.split()))
+
+
+def hist_changed_paths(repo: GitRepo, commit: str) -> list[str]:
+    """Files a commit changed compared with its first parent (all files for a root commit)."""
+    out = run_text(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root",
+                   "--no-renames", "-m", "--first-parent", commit)
+    return [p for p in out.split("\n") if p]
 
 
 def hist_adding_commit(repo: GitRepo, path: str, rev: str = "HEAD") -> str | None:
@@ -434,6 +474,11 @@ def obj_tree_edit(repo: GitRepo, base: str | None, changes: Mapping[str, str | N
             run(repo, "update-index", "--index-info", input=("\n".join(lines) + "\n").encode(),
                 env=env)
         return run_text(repo, "write-tree", env=env).strip()
+
+
+def obj_ident(repo: GitRepo, role: str = "AUTHOR") -> Ident:
+    """The identity git would use now (``git var GIT_<role>_IDENT``)."""
+    return _ident(run_text(repo, "var", f"GIT_{role}_IDENT").strip())
 
 
 def obj_commit_write(repo: GitRepo, tree: str, parents: tuple[str, ...], message: bytes,

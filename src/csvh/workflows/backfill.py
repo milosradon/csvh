@@ -9,21 +9,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError
-from ..algebra import SNAPSHOT, Provenance, Row, Summary, date_format, delivery_name, rows_diff
+from ..algebra import SNAPSHOT, PlanEntry, Provenance, Row, Summary, delivery_name, rows_diff
 from ..csvio import UTF8
-from ..domain import (DomainError, ManifestEntry, Repo, TableSpec, applied_deliveries,
-                      last_change, read_blob, read_manifest, read_snapshot)
+from ..domain import (DomainError, ManifestEntry, Rebuilt, Repo, TableSpec, applied_deliveries,
+                      export_plan, last_change, read_blob, read_manifest, read_snapshot)
 from .common import require_committed_and_clean
 from .deliveries import deliver
+from .rebuild import rebuild_into_clone
 
-NEW, APPLIED, DELIVERED = "new", "applied", "delivered"
+NEW, PAST, APPLIED, DELIVERED = "new", "past", "applied", "delivered"
 
 
 @dataclass
 class BackfillItem:
     entry: ManifestEntry
     spec: TableSpec
-    status: str                     # NEW (dry run), APPLIED (already), DELIVERED
+    status: str     # NEW (to append), PAST (before the table's last commit), APPLIED, DELIVERED
     name: str                       # delivery record name
     summary: Summary | None = None  # against the table's previous state; None if APPLIED
     commit: str | None = None
@@ -31,13 +32,17 @@ class BackfillItem:
 
 
 def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool = False,
-             encoding: str = UTF8, source: str | None = None) -> list[BackfillItem]:
+             encoding: str = UTF8, source: str | None = None, clone: Path | None = None,
+             install_command: list[str] | None = None
+             ) -> tuple[list[BackfillItem], Rebuilt | None]:
     """Deliver a manifest's snapshots, oldest first, one dated commit each.
 
     Every entry is checked before the first commit. Entries already delivered
-    (same date and content) are skipped. An entry before its table's last
-    commit is refused: inserting into the past comes with ``history rebuild``.
-    Returns the items in date order.
+    (same date and content) are skipped. If every other entry lies after its
+    table's last commit, they are appended in place. Otherwise the history is
+    rebuilt with them into the new clone ``clone`` (section 5c), and this
+    repository doesn't change. Returns the items in date order, and the
+    rebuild if there was one.
     """
     source = source or str(manifest)
     entries = read_manifest(manifest, encoding, source)
@@ -63,8 +68,17 @@ def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool 
     for name, group in by_table.items():
         items += _check_table(repo, specs[name], sorted(group, key=_order), source)
     items.sort(key=lambda i: _order(i.entry))
+    if any(i.status == PAST for i in items):
+        if clone is None and not dry:
+            first = next(i for i in items if i.status == PAST)
+            raise DomainError(
+                f"{source} line {first.entry.line}: {first.entry.as_of} lies before the last "
+                f"commit of table {first.spec.name}; inserting into the past rewrites the "
+                f"history, so pass --clone DIR to build the result in a new clone")
+        return items, _rebuild(repo, items, manifest, source, clone, dry, encoding,
+                               install_command)
     if dry:
-        return items
+        return items, None
 
     done = 0
     for item in items:
@@ -82,7 +96,21 @@ def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool 
         item.status, item.name, item.commit, item.summary = DELIVERED, p.record.name, commit, \
             p.summary
         done += 1
-    return items
+    return items, None
+
+
+def _rebuild(repo: Repo, items: list[BackfillItem], manifest: Path, source: str,
+             clone: Path | None, dry: bool, encoding: str,
+             install_command: list[str] | None) -> Rebuilt:
+    """The tables' exported plans plus the new entries, rebuilt into a clone."""
+    entries: list[PlanEntry] = []
+    for spec in {i.spec.name: i.spec for i in items if i.status in (NEW, PAST)}.values():
+        entries += export_plan(repo, spec)
+    entries += [PlanEntry(i.entry.as_of, i.spec.name, i.entry.file, i.entry.label,
+                          i.entry.encoding, line=i.entry.line)
+                for i in items if i.status in (NEW, PAST)]
+    return rebuild_into_clone(repo, entries, manifest.resolve().parent, source, clone,
+                              dry=dry, encoding=encoding, install_command=install_command)
 
 
 def _order(e: ManifestEntry) -> tuple[datetime, int]:
@@ -122,25 +150,31 @@ def _check_table(repo: Repo, spec: TableSpec, entries: list[ManifestEntry], sour
         if e.when > now:
             raise DomainError(f"{where}: {e.as_of} lies in the future")
         if last is not None and e.when < last[0]:
-            raise DomainError(
-                f"{where}: {e.as_of} lies before the last commit of table {spec.name} "
-                f"({date_format(last[0])}, {last[1][:10]}); inserting into the past is not "
-                f"supported yet")
+            try:                       # checked now; its effect comes from the rebuild
+                for _ in read_snapshot(spec, data, e.file, e.encoding)[0]:
+                    pass
+            except CsvhError as err:
+                raise DomainError(f"{where}: {_named(e, err)}") from None
+            prov = Provenance(sha, e.file, Provenance.now(), e.label, e.encoding, e.as_of)
+            items.append(BackfillItem(e, spec, PAST, delivery_name(prov)))
+            continue
         try:
             new, warnings = read_snapshot(spec, data, e.file, e.encoding)
             summary = Summary()
             for c in rows_diff(spec.schema, _old_rows(repo, spec, previous, source), new):
                 summary.add(c)
         except CsvhError as err:
-            msg = str(err)
-            if not msg.startswith(e.file):
-                msg = f"{e.file}: {msg}"
-            raise DomainError(f"{where}: {msg}") from None
+            raise DomainError(f"{where}: {_named(e, err)}") from None
         prov = Provenance(sha, e.file, Provenance.now(), e.label, e.encoding, e.as_of)
         items.append(BackfillItem(e, spec, NEW, delivery_name(prov), summary,
                                   warnings=warnings))
         previous = e
     return items
+
+
+def _named(e: ManifestEntry, err: Exception) -> str:
+    msg = str(err)
+    return msg if msg.startswith(e.file) else f"{e.file}: {msg}"
 
 
 def _old_rows(repo: Repo, spec: TableSpec, previous: ManifestEntry | None, source: str
