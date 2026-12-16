@@ -56,6 +56,7 @@ def rebuild_into_clone(repo: Repo, entries: list[PlanEntry], plan_dir: Path, sou
         if not dry:
             gitx.rev_set_branch(work.git, branch, result.tip)
             gitx.run(work.git, "checkout", "--quiet", "--force", branch)
+            (work.csvh_dir / "inbox").mkdir(parents=True, exist_ok=True)   # ignored: not cloned
             if install_command is not None:
                 install(work, install_command)
             ok = True

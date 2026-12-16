@@ -101,6 +101,7 @@ def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
     assert run("show", "--at", "2024-02-20")[1] == "id;v;w\n1;a;x\n2;B;x\n"
     assert rows(export(run))[1]["source"].startswith("delivery:20240215T000000Z-")
     assert git("config", "csvh.install", cwd=c).stdout.strip() != ""
+    assert (c / ".csvh" / "inbox").is_dir()
 
 
 def test_replay_failures_abort_without_a_clone(hist, run, tmp_path):
