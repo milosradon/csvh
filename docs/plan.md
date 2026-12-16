@@ -19,6 +19,9 @@ v2 changes this:
 | **delivery record** | the small json in `.csvh/deliveries/` that makes a delivery rebuildable and holds its provenance |
 | **delivered change set** | what a delivery contained, including rows that changed nothing |
 | **effective change set** | what actually changed in the table between two states |
+| **as-of date** | the date a delivery's data is from (`--date`); the commit's date, and `as_of` in the record |
+| **plan** | a csv listing a table's history as dated entries (deliveries, commits, snapshot files); `history export` writes it, `history rebuild` builds a clone from it |
+| **retrospective change** | a snapshot inserted into the history before HEAD; the later commits are replayed on top of it |
 
 Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. That is one delivery. Its delivered change set has 10,000 rows, and its effective change set has 40.
 
@@ -75,7 +78,7 @@ Canonical blobs are sorted by key, so git's line diff of two canonical blobs is 
 - **Merging:** first try `git merge-file` on the canonical blobs. Its clean results are taken as they are. On a conflict, the key-aware 3-way merge in layer 1 decides. git also reports changes to adjacent rows as a conflict, and the key-aware merge often resolves those.
 
 ### 4b. Constants (fixed at creation; changing one is an error for now)
-A later "rewrite history" feature can copy the history, change a constant, and replay everything. Until then:
+A later "rewrite history" feature can copy the history, change a constant, and replay everything; `history rebuild` (5c) is its first step. Until then:
 
 | Scope | Constant | Why it's fixed |
 |---|---|---|
@@ -138,7 +141,7 @@ A full copy delivered as an upsert or a snapshot costs only the delivery record.
 ### 5a. Views of the history
 | View | Command | Output |
 |---|---|---|
-| table state | `csvh show -t T REV\|--at DATE` | the table at that state, canonical csv on stdout (both storage modes; `--at` takes the last commit on the first-parent line at or before DATE) |
+| table state | `csvh show -t T REV\|--at DATE` | the table at that state, canonical csv on stdout (both storage modes; `--at` takes the last commit on the first-parent line that changed the table and is at or before DATE, see 5c) |
 | commits | `csvh log -t T [A..B] [--changes]` | one line per commit that touched the table: delivery (with id and command) or hand edit, row counts. `--changes` also prints each commit's effective change set |
 | difference | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json]` | default HEAD vs working file. `text`: `+`/`-`/`~` with per-cell old → new. `csv`: the effective change set. `json`: the same as structured data |
 | delivery | `csvh delivery show <id>` | the delivered change set, rebuilt |
@@ -167,6 +170,88 @@ csvh stores and writes UTF-8 only: the canonical form, conflict files, views and
 **Layers.** `csvio` decodes: `read_csv_bytes`, `read_csv_path` and a new `decode(data, encoding, source)` take the encoding, raise `CsvFormatError` with byte offset and line, and return the warnings described above. `domain.deliveries.prepare` passes the encoding through, uses `csvio.decode` instead of its own `_decode`, and puts it into `Provenance`. `workflows` and `entry` add the option and print the warnings. `algebra.Provenance` gets `encoding: str = "utf-8"`, and its json leaves out the default.
 
 **Tests:** a cp1252 fixture with `ä`, `é`, `ß` and `€`, delivered with `--encoding cp1252`, gives the right UTF-8 rows, and the record holds the hash of the cp1252 bytes and `"encoding": "cp1252"`; with `keep_originals`, `check` passes on the stored cp1252 bytes. The same file without `--encoding` fails with the byte and line. Both warnings fire. `add --encoding` rewrites the file and keeps the original in `.csvh/inbox/applied/`. A record without `encoding` still reads as `utf-8`.
+
+### 5c. Dated deliveries and retrospective changes
+Snapshots often exist before csvh is used, or turn up late: extracts whose creation dates and order are known. csvh builds a history from them, and inserts late ones at their place in time, so that `show --at`, `trace` and `timeline` give the dates the data is from and not the day of the import.
+
+**Retrospective changes are always snapshots** (for now). The history they are inserted into may contain anything: deliveries of every kind, hand edits, and unrelated work in the same repository.
+
+**Dates.**
+- Every delivery and `add` take **`--date DATE`** (ISO 8601 date or date-time; without a zone, UTC). It sets the commit's author and committer date, which all views use.
+- The date is stored in the record's provenance as **`as_of`**. `delivered_at` stays the real time of the import, so the record tells both when the data is from and when it arrived. Older csvh ignores the field and still rebuilds and checks the delivery, so, like `encoding`, it needs no new edition (see 13).
+- With `as_of`, the **record name** starts with `as_of` instead of `delivered_at`. A batch writes many records in the same second, and an unchanged extract has the same hash at two dates; with `as_of` the names sort in the table's commit order. A name that exists already gets a suffix (`-2`, …), as before.
+- **Dates increase per table.** `--date` must not lie before the date of the table's last commit on the first-parent line (the last one that changed it or added one of its records); unrelated commits don't count. A table's history can therefore be built with past dates on top of newer unrelated work, without rewriting anything. An earlier date is the job of `backfill` or `history rebuild` (below), and the error says so. A date in the future is an error.
+- **`show --at DATE`** takes the table's last commit at or before DATE among the commits that changed the table, not among all commits, because unrelated commits may carry any date. Its result is the same as before for histories without dated deliveries.
+
+**The history as a plan file.** `csvh history export [-t T]` writes, for each table, one row per first-parent commit that changed the table or added one of its delivery records:
+```
+date,table,source,label
+2024-01-31,products,delivery:20240131T000000Z-3fa9c1-erp,erp
+2024-02-29,products,delivery:20240229T000000Z-77d0e2-erp,erp
+2024-03-15,products,commit:a1b2c3d,
+```
+- `date`: the commit date. `label`: the delivery's label.
+- `source`:
+  - `delivery:<id>`: an existing delivery. Its content comes from history (`delivery show`), so no original file is needed, and it keeps its command.
+  - `commit:<sha>`: a commit that changed the table without a delivery: a hand edit, `add`, or a merge.
+  - a file path, relative to the plan file: a new snapshot. `export` never writes this form.
+- Rows are ordered by `date`. Rows with the same date keep their order in the file.
+- Optional `encoding` column, for file sources. A `kind` column is reserved for change-set files later and is an error for now, as is any other unknown column.
+
+**`csvh history rebuild --plan P --clone DIR [--dry]`** builds the history the plan describes, in a new clone; the repository it runs in is never changed. In the plan you can move or re-date a delivery (change its `date`), drop one (delete its row), or add snapshot files.
+1. **Check everything first**, so nothing is written when one entry fails:
+   - every file source is read and checked like a `snapshot` delivery (format, encoding, columns, unique keys);
+   - every `delivery:` id exists on the first-parent line of HEAD;
+   - every `commit:` row of the export is still present, with its date unchanged. Such commits may carry other work, so they stay where they are; moving or dropping them comes later;
+   - each table exists at the date of its entries, and two entries of one table on the same date and source are not allowed twice.
+2. **Order.** A plan orders only the table's own commits. A new or moved entry is placed directly before the table's next commit with a later date, or at the tip if there is none. Commits that are not in the plan (unrelated work, other tables) keep their place.
+3. **Find the start point**: the first commit where the new sequence differs from the current one. Everything before it is reused unchanged, with the same hashes. Because entries go directly before the table's next commit, only the commits from there on are rewritten.
+4. **Replay from there**, one commit after another. For each commit, the table's content is computed:
+
+| Commit | New content of the table |
+|---|---|
+| snapshot (file or `delivery:`) | the snapshot's rows |
+| change-set delivery | its **delivered** change set applied to the new parent, with its command and the strict checks (an `insert` of an existing key fails) |
+| hand edit | 3-way merge by key: base = its old parent, ours = its new parent, theirs = the commit. Only the cells it changed carry over |
+| merge commit | unchanged if the parents carry the same table content; otherwise the rebuild is refused (for now) |
+| anything else | the parent's content, carried forward |
+
+   From the first snapshot after the last change, the table's content is the same as before, and only the record files differ.
+5. **Write each new commit** from its old tree, with the table's paths (the file, or the shards) and its records in `.csvh/deliveries/<table>/` replaced. Message, author and both dates are kept; moved deliveries and new entries get their plan date. A moved delivery keeps its record, with `as_of` set to the new date and the name following it; `delivered_at` and the hash stay. A dropped delivery's record is gone. Signatures are lost, because the commits are new.
+6. **Write the clone**: `git clone --local --no-checkout` into a temporary folder next to DIR, set the current branch to the rebuilt tip there, check it out, and run `csvh install` (a fresh clone has no drivers; without the clean filter its next commit would store an unsorted table). Then rename the folder to DIR, which must not exist yet. On any failure the temporary folder is removed. In standalone mode the clone is standalone as well (`DIR/.csvh/git`). Other branches and tags in the clone still point at the old commits.
+
+**Failure** aborts the whole rebuild and names the commit, the delivery, the key and the reason, e.g. `cannot rebuild: insert 20240712T000000Z-1c2d3e-erp at a1b2c3d: key B already exists`. With only snapshots added or moved, the replay of snapshots and hand edits rarely fails; strict change-set deliveries and per-cell conflicts in hand edits can. Resolving single rows comes later.
+
+`--dry` runs the whole replay without writing anything, and prints the start point, one line per changed entry (`+a -d ~u`, or `moved`/`dropped`/`new`), the number of rewritten commits, and the failures.
+
+**`csvh backfill --manifest M [-t T] [--clone DIR] [--dry]`** adds snapshots to the current history; the history stays as it is otherwise. The manifest is a plan with file sources only (`date,file[,table][,label][,encoding]`; the `table` column may be left out with `-t`).
+- An entry whose hash and `as_of` are already among the table's deliveries is skipped and reported as already applied. A manifest can therefore keep growing and be run again.
+- **All entries after the table's last commit:** they are appended in place, one dated snapshot delivery per entry, in date order. All files are checked first; if a commit fails anyway, the earlier ones stay, and running the manifest again continues.
+- **Any entry before the table's last commit:** `--clone DIR` is required. The manifest is merged into the exported plan and rebuilt as above.
+
+**Building a history from scratch.** `add --date` creates the table at the date of the first extract, and `backfill` appends the rest, in place, also in a repository with newer unrelated work:
+```
+cp extracts/2024-01.csv products.csv
+csvh add products.csv --key id --date 2024-01-31
+csvh backfill --manifest history.csv -t products
+```
+
+**Pushing.** Rebuilding gives every commit from the start point on a new hash, including unrelated commits by others. Replacing the shared history with the clone means a force push, and everyone else has to reset onto it. If retrospective changes are frequent after pushing, keep the table out of the shared repository and use standalone mode for it, so only its own history is rewritten.
+
+**Later:** rebuilding in place (with guards against rewriting what other refs contain, a backup ref, and a compare-and-swap of HEAD), change-set files in plans, moving and dropping hand edits, merges that involve the table, and the rewrite of a table's constants (see 4b), which is a rebuild with a transformation of every state.
+
+**Layers.**
+- `algebra`: replaying a delivered change set on another base, and the 3-way merge of one commit's change; both build on the existing apply and merge. The plan model (entries, ordering, comparison with the current history) is pure.
+- `gitx`: rewriting commits without a working tree: a temporary index (`GIT_INDEX_FILE`), `read-tree`, `update-index --index-info`, `write-tree`, `commit-tree` with the dates in the environment; and the local clone.
+- `domain`: exporting the plan, the rebuild engine (start point, replay, records).
+- `workflows` / `entry`: `--date`, `backfill`, `history export`, `history rebuild`.
+
+**Tests.**
+- An export followed by a rebuild without changes gives identical commits.
+- Any reordering of a plan made only of snapshots succeeds, and gives the same trees as loading the snapshots in date order.
+- A shuffled manifest, also split into several runs of `backfill`, gives the same history as one run in date order; a second run skips every entry.
+- In a repository with unrelated commits, other tables, change-set deliveries and hand edits: the unrelated content is unchanged in every rebuilt commit; `delivery show` gives the same rows for every delivery that was neither moved nor dropped; `check` passes in the clone; `--at` finds the inserted snapshot.
+- Replay failures (an `insert` hitting a key from the inserted snapshot, a per-cell conflict in a hand edit) abort without creating DIR.
 
 ### 6. Per-table options (`tables.json`)
 | Option | Values (default first) |
@@ -248,13 +333,14 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | setup | `csvh init` | set up csvh and `install`: in a git work tree prepare `.csvh/` (ignore file, inbox); elsewhere create a standalone repository with its git dir in `.csvh/git` |
 | | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
 | | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
-| tables | `csvh add <file> --key … [--storage file\|sharded] [--encoding ENC]` | start tracking a table; `--encoding` converts the working file to UTF-8 (see 5b) |
+| tables | `csvh add <file> --key … [--storage file\|sharded] [--encoding ENC] [--date DATE]` | start tracking a table; `--encoding` converts the working file to UTF-8 (see 5b); `--date` dates the commit (see 5c) |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
-| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m] [--encoding ENC]` | change set with `_op` per row; one commit |
+| deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m] [--encoding ENC] [--date DATE]` | change set with `_op` per row; one commit |
 | | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | change set with one fixed operation; `append` is an alias of `insert` |
 | | `csvh snapshot -t T --file F [same options]` | replace the whole table |
+| | `csvh backfill --manifest M [-t T] [--clone DIR] [--dry]` | add dated snapshots; in place after the table's last commit, else into a new clone (see 5c) |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
 | | `csvh stage -t T` | sharded only: the replacement for `git add` |
 | | `csvh checkout -t T` | sharded only: rebuild the working csv from the shards |
@@ -265,6 +351,8 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh trace -t T [--key VALUE…] [--file keys.csv] [A..B] [--encoding ENC]` | history of the given rows |
 | | `csvh timeline -t T [A..B]` | whole history as one csv of row versions |
 | | `csvh compare -t T A B` | compare two histories, see below |
+| | `csvh history export [-t T]` | the history as a plan file (see 5c) |
+| | `csvh history rebuild --plan P --clone DIR [--dry]` | build the history a plan describes, in a new clone |
 | | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, delivery records replay correctly |
 | merging | `csvh resolve -t T [--ours\|--theirs]` | apply conflict resolutions, delete the conflict file, `git add` |
 | internal | `csvh filter-clean`, `csvh diff-driver`, `csvh merge-driver` | called by git only |
@@ -344,6 +432,13 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 6. **Sharded storage**: shards, `stage`, `checkout`, and the hooks.
 7. Update CLAUDE.md and README.
 8. **Input encodings** (5b): `--encoding` for deliveries, `add` and `trace`, the warnings, the `encoding` field in provenance; then update the plugin's `references/transforming.md` to use `--encoding` instead of converting the file.
+9. **Retrospective changes** (5c), in steps:
+   1. `--date` for the deliveries and `add`, `as_of` in the provenance, record names from `as_of`, `show --at` over the table's own commits.
+   2. `backfill` appending in place: the manifest, the checks, skipping entries already applied, `--dry`.
+   3. `history export` and the plan format.
+   4. Replay in `algebra`; rewriting commits and the local clone in `gitx`.
+   5. `history rebuild --clone`, and `backfill` with entries before the table's last commit on top of it.
+   6. Update CLAUDE.md, the README and the plugin's references.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
