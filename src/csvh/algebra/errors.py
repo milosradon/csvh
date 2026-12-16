@@ -7,3 +7,7 @@ class SchemaError(CsvhError):
 
 class ChangeSetError(CsvhError):
     """A change set is invalid or can't be applied (e.g. insert of an existing key)."""
+
+
+class ReplayError(CsvhError):
+    """A commit can't be replayed on a new base (see replay)."""

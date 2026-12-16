@@ -7,7 +7,8 @@ be closed (use it as a context manager).
 
 Naming: thin wrappers of one git command are named after it (``git_add`` for
 ``git add``); the other functions are named by what they answer and prefixed
-by group: ``run_``, ``repo_``, ``rev_``, ``index_``, ``hist_``, ``tree_``, ``diff_``.
+by group: ``run_``, ``repo_``, ``rev_``, ``index_``, ``hist_``, ``tree_``, ``diff_``,
+``obj_`` (writing objects without a working tree).
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -344,6 +346,108 @@ def hist_adding_commit(repo: GitRepo, path: str, rev: str = "HEAD") -> str | Non
 def tree_paths(repo: GitRepo, rev: str, path: str) -> list[str]:
     """Files under ``path`` in the tree of rev."""
     return run_text(repo, "ls-tree", "-r", "--name-only", rev, "--", path).split("\n")[:-1]
+
+
+# ---- obj_: writing objects without a working tree ---------------------------
+
+
+@dataclass(frozen=True)
+class Ident:
+    """An author or committer: name, email and date in git's internal format
+    (``<unix time> <+hhmm>``), as git accepts it in ``GIT_AUTHOR_DATE``."""
+
+    name: str
+    email: str
+    date: str
+
+    def env(self, role: str) -> dict[str, str]:
+        return {f"GIT_{role}_NAME": self.name, f"GIT_{role}_EMAIL": self.email,
+                f"GIT_{role}_DATE": self.date}
+
+
+@dataclass(frozen=True)
+class CommitInfo:
+    commit: str
+    tree: str
+    parents: tuple[str, ...]
+    author: Ident
+    committer: Ident
+    message: bytes                 # verbatim
+    extra_headers: tuple[str, ...]  # e.g. encoding, gpgsig: not carried over by obj_commit
+
+
+_IDENT = re.compile(r"^(?P<name>.*) <(?P<email>[^>]*)> (?P<date>\d+ [+-]\d{4})$")
+
+
+def _ident(value: str) -> Ident:
+    m = _IDENT.match(value)
+    if m is None:
+        raise GitError(f"cannot parse identity: {value!r}")
+    return Ident(m["name"], m["email"], m["date"])
+
+
+def obj_commit_read(repo: GitRepo, rev: str) -> CommitInfo:
+    """Tree, parents, author, committer and message of a commit."""
+    sha = run_text(repo, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
+    raw = run(repo, "cat-file", "commit", sha).stdout
+    head, _, message = raw.partition(b"\n\n")
+    tree, parents, author, committer, extra = "", [], None, None, []
+    for line in head.decode("utf-8", errors="surrogateescape").split("\n"):
+        if line.startswith(" "):        # continuation of a multi-line header (gpgsig)
+            continue
+        name, _, value = line.partition(" ")
+        if name == "tree":
+            tree = value
+        elif name == "parent":
+            parents.append(value)
+        elif name == "author":
+            author = _ident(value)
+        elif name == "committer":
+            committer = _ident(value)
+        else:
+            extra.append(name)
+    if author is None or committer is None:
+        raise GitError(f"commit {sha} has no author or committer")
+    return CommitInfo(sha, tree, tuple(parents), author, committer, message, tuple(extra))
+
+
+def obj_blob_write(repo: GitRepo, data: bytes) -> str:
+    """Store bytes as a blob (no filters) and return its id."""
+    return run(repo, "hash-object", "-w", "--stdin", input=data).stdout.decode().strip()
+
+
+def obj_tree_edit(repo: GitRepo, base: str | None, changes: Mapping[str, str | None]) -> str:
+    """A new tree: ``base`` (a tree or commit; None for empty) with files replaced.
+
+    ``changes`` maps paths to blob ids, or to None to remove the file. Runs on
+    a temporary index, so neither the index nor the working tree is touched.
+    """
+    with tempfile.TemporaryDirectory(prefix="csvh-index-") as d:
+        env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        if base:
+            run(repo, "read-tree", base, env=env)
+        else:
+            run(repo, "read-tree", "--empty", env=env)
+        lines = [f"0 {ZERO}\t{path}" if blob is None else f"100644 {blob}\t{path}"
+                 for path, blob in changes.items()]
+        if lines:
+            run(repo, "update-index", "--index-info", input=("\n".join(lines) + "\n").encode(),
+                env=env)
+        return run_text(repo, "write-tree", env=env).strip()
+
+
+def obj_commit_write(repo: GitRepo, tree: str, parents: tuple[str, ...], message: bytes,
+                     author: Ident, committer: Ident) -> str:
+    """Create a commit object (no ref moves) and return its id.
+
+    With the same tree, parents, identities and message as an existing commit
+    without extra headers, the result is that very commit.
+    """
+    args = ["commit-tree", tree]
+    for p in parents:
+        args += ["-p", p]
+    env = {**author.env("AUTHOR"), **committer.env("COMMITTER")}
+    return run(repo, *args, input=message, env=env).stdout.decode().strip()
 
 
 # ---- diff_: line diffs ------------------------------------------------------

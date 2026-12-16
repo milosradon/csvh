@@ -10,7 +10,7 @@ from .changeset import (OPS, ApplyStats, ChangeRow, ChangeSet, changeset_apply, 
 from .delivery import (ALL_KEYS, LISTED_KEYS, SNAPSHOT, DeliveryRecord, KeyCollector,
                        Provenance, date_format, date_utc, delivery_name, delivery_rebuild,
                        delivery_record, delivery_snapshot_record)
-from .errors import ChangeSetError, SchemaError
+from .errors import ChangeSetError, ReplayError, SchemaError
 from .history import (TIMELINE_COLUMNS, Step, Version, history_timeline, history_trace,
                       history_versions)
 from .join import rows_join
@@ -19,6 +19,7 @@ from .plan import (COMMIT_SOURCE, DELIVERY_SOURCE, PLAN_COLUMNS, PlanEntry, plan
 from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, OURS, THEIRS, Conflict,
                     Resolutions, rows_merge, rows_merge_apply_resolutions,
                     rows_merge_conflict_table, rows_merge_read_resolutions)
+from .replay import DeliveryReplay, replay_edit
 from .rowdiff import (DELETE, INSERT, UPDATE, UPSERT, Hunk, RowChange, Summary, rows_diff,
                       rows_diff_pair_hunks, rows_diff_summarize, rows_diff_to_changeset)
 from .schema import Key, Row, Schema
@@ -28,7 +29,7 @@ __all__ = [
     "ADD_ADD", "ALL_KEYS", "CELL", "CONFLICT_COLUMNS", "DEFAULT_MAX_IN_MEMORY", "DELETE",
     "DELETE_MODIFY", "INSERT", "LISTED_KEYS", "OPS", "OURS", "SNAPSHOT", "THEIRS",
     "TIMELINE_COLUMNS", "UPDATE", "UPSERT", "COMMIT_SOURCE", "DELIVERY_SOURCE", "PLAN_COLUMNS",
-    "PlanEntry", "plan_commit", "plan_delivery",
+    "PlanEntry", "plan_commit", "plan_delivery", "DeliveryReplay", "ReplayError", "replay_edit",
     "ApplyStats", "ChangeRow", "ChangeSet", "ChangeSetError", "Conflict", "DeliveryRecord",
     "Hunk", "Key", "KeyCollector", "Provenance", "Resolutions", "Row", "RowChange", "Schema",
     "SchemaError", "Step", "Summary", "Version",
