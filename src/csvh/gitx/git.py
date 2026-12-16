@@ -185,9 +185,14 @@ def git_mv(repo: GitRepo, old: str, new: str) -> None:
     run(repo, "mv", "--", old, new)
 
 
-def git_commit_only(repo: GitRepo, message: str, *paths: str) -> str:
-    """Commit only the given paths (anything else staged stays staged)."""
-    run(repo, "commit", "--quiet", "--only", "-m", message, "--", *paths)
+def git_commit_only(repo: GitRepo, message: str, *paths: str, date: str | None = None) -> str:
+    """Commit only the given paths (anything else staged stays staged).
+
+    ``date`` (any form git accepts, e.g. ISO 8601) sets the author and committer
+    date; without it git uses the current time.
+    """
+    env = {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else None
+    run(repo, "commit", "--quiet", "--only", "-m", message, "--", *paths, env=env)
     return rev_head(repo) or ""
 
 
@@ -270,12 +275,12 @@ def rev_head(repo: GitRepo) -> str | None:
     return p.stdout.decode().strip() or None
 
 
-def rev_before(repo: GitRepo, date: str, rev: str = "HEAD") -> str:
-    """Last first-parent commit of rev at or before date."""
-    sha = run_text(repo, "rev-list", "-1", "--first-parent", f"--before={date}", rev).strip()
-    if not sha:
-        raise GitError(f"no commit at or before {date}")
-    return sha
+def rev_date_epoch(repo: GitRepo, date: str) -> int:
+    """A date in any form git understands (``2026-03-10``, ``yesterday``), as Unix time."""
+    out = run_text(repo, "rev-parse", f"--before={date}").strip()
+    if not out.startswith("--min-age="):
+        raise GitError(f"not a date: {date}")
+    return int(out.removeprefix("--min-age="))
 
 
 # ---- index_: the staging area -----------------------------------------------
@@ -315,6 +320,16 @@ def hist_added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bo
         if lines:
             result[lines[0]] = lines[1:]
     return result
+
+
+def hist_last_touching(repo: GitRepo, rev: str, *paths: str) -> LogEntry | None:
+    """The last first-parent commit of rev that changed any of ``paths``."""
+    text = run_text(repo, "log", "-1", "--first-parent", "--format=%H%x00%cI%x00%P%x00%s",
+                    rev, "--", *paths).strip()
+    if not text:
+        return None
+    sha, date, parents, subject = text.split("\x00", 3)
+    return LogEntry(sha, date, subject, tuple(parents.split()))
 
 
 def hist_adding_commit(repo: GitRepo, path: str, rev: str = "HEAD") -> str | None:

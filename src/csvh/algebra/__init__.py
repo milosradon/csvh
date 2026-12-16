@@ -8,8 +8,8 @@ Nothing here knows about git or files on disk. Tables are streams of rows
 from .changeset import (OPS, ApplyStats, ChangeRow, ChangeSet, changeset_apply, changeset_read,
                         snapshot_read)
 from .delivery import (ALL_KEYS, LISTED_KEYS, SNAPSHOT, DeliveryRecord, KeyCollector,
-                       Provenance, delivery_name, delivery_rebuild, delivery_record,
-                       delivery_snapshot_record)
+                       Provenance, date_format, date_utc, delivery_name, delivery_rebuild,
+                       delivery_record, delivery_snapshot_record)
 from .errors import ChangeSetError, SchemaError
 from .history import (TIMELINE_COLUMNS, Step, Version, history_timeline, history_trace,
                       history_versions)
@@ -29,7 +29,7 @@ __all__ = [
     "ApplyStats", "ChangeRow", "ChangeSet", "ChangeSetError", "Conflict", "DeliveryRecord",
     "Hunk", "Key", "KeyCollector", "Provenance", "Resolutions", "Row", "RowChange", "Schema",
     "SchemaError", "Step", "Summary", "Version",
-    "changeset_apply", "changeset_read",
+    "changeset_apply", "changeset_read", "date_format", "date_utc",
     "delivery_name", "delivery_rebuild", "delivery_record", "delivery_snapshot_record",
     "history_timeline", "history_trace", "history_versions",
     "rows_canonicalize", "rows_check_order", "rows_join", "rows_sort",

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
-from ..algebra import Summary, rows_diff_summarize
+from ..algebra import Summary, date_utc, rows_diff_summarize
 from ..csvio import UTF8, normalize_encoding
 from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
                       describe_editions, diff_files, merge_files, merge_registries,
@@ -75,7 +75,7 @@ def cmd_add(args) -> int:
     keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
     _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
                            install_command(), keep_originals=args.keep_originals,
-                           encoding=args.encoding)
+                           encoding=args.encoding, date=args.date)
     for m in msgs:
         if m.startswith("warning: "):
             warn(m.removeprefix("warning: "))
@@ -138,7 +138,7 @@ def cmd_deliver(args) -> int:
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,
-                           inbox_file=inbox, encoding=args.encoding)
+                           inbox_file=inbox, encoding=args.encoding, date=args.date)
     for w in p.warnings:
         warn(w)
     if args.dry:
@@ -444,6 +444,17 @@ def encoding_option(s, help_: str = "the file's encoding (default utf-8)") -> No
                    help=help_ + ", e.g. cp1252 or latin-1")
 
 
+def _date(value: str):
+    try:
+        return date_utc(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def date_option(s, help_: str) -> None:
+    s.add_argument("--date", type=_date, default=None, metavar="DATE", help=help_)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csvh", description="Historized csv tables on top of git.")
     p.add_argument("--version", action="version",
@@ -482,6 +493,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keep-originals", action="store_true",
                    help="also store the original bytes of every delivered file")
     encoding_option(s, "the file's encoding; it is converted to UTF-8 in place")
+    date_option(s, "date of the table's first state (ISO 8601; default: now)")
     s.add_argument("-m", "--message")
 
     s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")
@@ -505,6 +517,7 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
         s.add_argument("--label", default="", help="label for the delivery record")
         encoding_option(s)
+        date_option(s, "the date the data is from (ISO 8601, e.g. 2024-01-31; default: now)")
         s.add_argument("-m", "--message", help="commit message")
 
     s = cmd("delivery", None, "work with deliveries")

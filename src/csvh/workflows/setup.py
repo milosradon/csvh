@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import shlex
+from datetime import datetime
 from pathlib import Path
 
 from .. import gitx
-from ..algebra import Schema, rows_canonicalize
+from ..algebra import Schema, date_format, rows_canonicalize
 from ..csvio import UTF8, normalize_encoding, read_csv_path, transcode
 from ..domain import (ATTRIBUTES, GITIGNORE, INSTALL_KEY, INSTALL_LEVEL, TABLES, DomainError,
-                      Repo, TableSpec, check_name, check_path, require_install_level)
+                      Repo, TableSpec, check_name, check_path, require_date,
+                      require_install_level)
 from .common import Undo, require_committed_and_clean
 
 HOOK_MARKER = "# installed by csvh"
@@ -71,13 +73,14 @@ def init(root: Path, command: list[str]) -> tuple[Repo, list[str]]:
 
 def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
               message: str | None = None, install_command: list[str] | None = None,
-              keep_originals: bool = False, encoding: str = UTF8
-              ) -> tuple[TableSpec, list[str]]:
+              keep_originals: bool = False, encoding: str = UTF8,
+              date: datetime | None = None) -> tuple[TableSpec, list[str]]:
     """Start tracking a csv file as a table, in one commit.
 
     A file in another ``encoding`` is converted to UTF-8 in place; its
     original bytes are kept in ``.csvh/inbox/applied/``. Returns the table and
     messages; warnings about the encoding are among them, prefixed ``warning:``.
+    ``date`` dates the commit: the date of the table's first state (section 5c).
     """
     path = repo.rel(file)
     check_path(path)
@@ -86,6 +89,8 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
     working = repo.root / path
     if not working.is_file():
         raise DomainError(f"no such file: {path}")
+    if date is not None:
+        require_date(repo, None, date)
     encoding = normalize_encoding(encoding)
     converted = working.with_name(working.name + ".csvh-utf8") if encoding != UTF8 else None
     warnings = transcode(working, converted, encoding, path)
@@ -104,7 +109,8 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
                     f"{repo.rel(kept)}")
     try:
         spec, more = _commit_new_table(repo, path, name, schema, keep_originals, message,
-                                       install_command)
+                                       install_command,
+                                       date_format(date) if date is not None else None)
     except BaseException:
         if kept:
             kept.replace(working)
@@ -135,8 +141,8 @@ def _keep_original(repo: Repo, working: Path) -> Path:
 
 
 def _commit_new_table(repo: Repo, path: str, name: str, schema: Schema, keep_originals: bool,
-                      message: str | None, install_command: list[str] | None
-                      ) -> tuple[TableSpec, list[str]]:
+                      message: str | None, install_command: list[str] | None,
+                      date: str | None = None) -> tuple[TableSpec, list[str]]:
     spec = TableSpec(name, path, schema.key, schema.columns, keep_originals=keep_originals)
     reg = repo.registry(write=True)
     reg.add(spec)
@@ -154,7 +160,7 @@ def _commit_new_table(repo: Repo, path: str, name: str, schema: Schema, keep_ori
         # a file git has seen before must be re-filtered under its new attributes
         gitx.git_add(repo.git, path, renormalize=gitx.index_has(repo.git, path))
         gitx.git_commit_only(repo.git, message or f"csvh: add table {name}", TABLES, GITIGNORE,
-                         ATTRIBUTES, path)
+                             ATTRIBUTES, path, date=date)
     return spec, msgs
 
 

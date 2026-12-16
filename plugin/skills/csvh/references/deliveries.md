@@ -17,7 +17,8 @@ Terms:
 
 ```
 csvh insert|append|update|upsert|delete|apply|snapshot
-    [-t TABLE] --file FILE [--dry [--summary]] [--label SOURCE] [-m MESSAGE]
+    [-t TABLE] --file FILE [--dry [--summary]] [--label SOURCE] [--date DATE]
+    [-m MESSAGE]
 ```
 
 - `--file F`: a path or `-` for stdin. A relative path that isn't found
@@ -29,6 +30,13 @@ csvh insert|append|update|upsert|delete|apply|snapshot
   `--summary` prints only the counts `+I -D ~U`.
 - `--label`: the source (supplier, system, person). Stored in the record and
   in the record's name.
+- `--date`: the date the data is from, ISO 8601 (`2024-01-31`,
+  `2024-01-31T18:00:00+01:00`; without a zone, UTC). It dates the commit, so
+  `show --at`, `trace` and `timeline` use it, and it is stored as `as_of` in
+  the record. It must not lie before the table's last commit, nor in the
+  future. Use it to build a table's history from old extracts: create the
+  table with `csvh add FILE --key COLS --date D` from the first one, then
+  deliver the others with `snapshot --date`, oldest first.
 - `-m`: commit message. Without it, csvh writes one from the command, file
   name and counts, e.g. `delete discontinued.csv: +0 -1 ~0`.
 
@@ -112,7 +120,9 @@ CHF;Lock nut M8;0.25;F-600;insert
 ## Delivery records
 
 Stored in `.csvh/deliveries/<table>/` and committed with the delivery.
-Name: `<UTC time>-<first 6 hex of the file's sha256>-<label>`.
+Name: `<UTC time>-<first 6 hex of the file's sha256>-<label>`. The time is
+the `--date` if one was given (`as_of` in the provenance), else the time of
+the delivery.
 
 ```
 {

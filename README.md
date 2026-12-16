@@ -85,8 +85,9 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
 
 The delivery commands share `--dry [--summary]` (show the effect, write
-nothing), `--label` (the source, kept in the delivery record) and `-m` (the
-commit message). A bare `--file` name that isn't in the current directory is
+nothing), `--label` (the source, kept in the delivery record), `--date` (the
+date the data is from, for building a history from old extracts; `add` takes
+it too) and `-m` (the commit message). A bare `--file` name that isn't in the current directory is
 looked up in `.csvh/inbox/`.
 
 ## How it works

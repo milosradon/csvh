@@ -50,7 +50,7 @@ name, rows by key).
 ```
 csvh show                       # HEAD
 csvh show HEAD~3
-csvh show --at 2026-03-10       # last commit at or before the date
+csvh show --at 2026-03-10       # the table's last commit at or before the date
 csvh show --format table        # aligned, for reading
 csvh show --format json
 ```

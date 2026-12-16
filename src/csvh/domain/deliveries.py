@@ -61,12 +61,13 @@ def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
 
 def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
             label: str = "", collect_changes: bool = False, write_to: Path | None = None,
-            encoding: str = UTF8) -> Prepared:
+            encoding: str = UTF8, as_of: str = "") -> Prepared:
     """Apply a delivered file to the table's HEAD state.
 
     The new state is streamed into ``write_to`` (if given); nothing in the
     repository changes. Errors in the delivered file are raised here.
-    ``encoding`` is the delivered file's; the table is always UTF-8.
+    ``encoding`` is the delivered file's; the table is always UTF-8. ``as_of``
+    (UTC ISO 8601) is the date the data is from, if given.
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
@@ -79,7 +80,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     encoding = normalize_encoding(encoding)
     header, rows, warnings = _decode(data, filename, encoding)
     prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label,
-                      encoding)
+                      encoding, as_of)
 
     changes: list[RowChange] = []
     summary = Summary()
