@@ -89,21 +89,29 @@ def state_at(repo: Repo, name: str, epoch: int, rev: str = "HEAD") -> TableState
     return found
 
 
-def require_date(repo: Repo, spec: TableSpec | None, when: datetime) -> None:
-    """A delivery's or add's --date: not in the future, and not before the table's last commit.
+def last_change(repo: Repo, spec: TableSpec) -> tuple[datetime, str] | None:
+    """(date, commit) of the table's last first-parent commit: one that changed
+    its file or added one of its delivery records. Unrelated commits don't count."""
+    if not gitx.rev_head(repo.git):
+        return None
+    last = gitx.hist_last_touching(repo.git, "HEAD", spec.path, record_dir(spec.name))
+    return (date_utc(last.date), last.commit) if last is not None else None
+
+
+def require_date(repo: Repo, spec: TableSpec | None, when: datetime, what: str = "--date"
+                 ) -> None:
+    """A dated delivery or add: not in the future, and not before the table's last commit.
 
     Dates increase per table (section 5c); ``spec`` is None for a table being added.
     """
     if when > datetime.now(timezone.utc):
-        raise DomainError(f"--date {date_format(when)} lies in the future")
-    if spec is None or not gitx.rev_head(repo.git):
-        return
-    last = gitx.hist_last_touching(repo.git, "HEAD", spec.path, record_dir(spec.name))
-    if last is not None and when < date_utc(last.date):
+        raise DomainError(f"{what} {date_format(when)} lies in the future")
+    last = last_change(repo, spec) if spec is not None else None
+    if last is not None and when < last[0]:
         raise DomainError(
-            f"--date {date_format(when)} lies before the last commit of table {spec.name} "
-            f"({date_format(date_utc(last.date))}, {last.commit[:10]}); a table's dates must "
-            f"keep increasing, and inserting into its past is not supported yet")
+            f"{what} {date_format(when)} lies before the last commit of table {spec.name} "
+            f"({date_format(last[0])}, {last[1][:10]}); a table's dates must keep "
+            f"increasing, and inserting into its past is not supported yet")
 
 
 def read_blob(repo: Repo, schema: Schema, blob: str, source: str) -> Iterator:

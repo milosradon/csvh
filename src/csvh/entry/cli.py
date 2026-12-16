@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
-from ..algebra import Summary, date_utc, rows_diff_summarize
+from ..algebra import Summary, date_format, date_utc, rows_diff_summarize
 from ..csvio import UTF8, normalize_encoding
 from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
                       describe_editions, diff_files, merge_files, merge_registries,
@@ -18,7 +18,7 @@ from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, 
 from ..gitx import GitError
 from .. import workflows as wf
 from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
-                     write_changes, write_rows)
+                     warn_if_unignored, write_changes, write_rows)
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT, EXIT_EDITION = 0, 1, 2, 3, 4, 5
 INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "merge-registry", "hook"}
@@ -148,6 +148,31 @@ def cmd_deliver(args) -> int:
             sink.line(f"{p.summary}  (dry run: nothing written)")
         return EXIT_OK
     print(f"delivered {p.record.name} to {p.spec.name}: {p.summary} (commit {commit[:10]})")
+    return EXIT_OK
+
+
+def cmd_backfill(args) -> int:
+    repo = _repo()
+    manifest = input_path(repo, args.manifest)
+    items = wf.backfill(repo, manifest, args.table, dry=args.dry, encoding=args.encoding,
+                        source=args.manifest)
+    counts = {"new": 0, "applied": 0, "delivered": 0}
+    for i in items:
+        warn_if_unignored(repo, i.entry.path)
+        for w in i.warnings:
+            warn(w)
+        counts[i.status] += 1
+        head = f"{date_format(i.entry.when)}  {i.spec.name}  {i.entry.file}"
+        if i.status == "applied":
+            print(f"{head}  already applied ({i.name})")
+        else:
+            commit = f" (commit {i.commit[:10]})" if i.commit else ""
+            print(f"{head}  {i.summary}  {i.name}{commit}")
+    if args.dry:
+        print(f"{counts['new']} to deliver, {counts['applied']} already applied "
+              f"(dry run: nothing written)")
+    else:
+        print(f"{counts['delivered']} delivered, {counts['applied']} already applied")
     return EXIT_OK
 
 
@@ -519,6 +544,17 @@ def build_parser() -> argparse.ArgumentParser:
         encoding_option(s)
         date_option(s, "the date the data is from (ISO 8601, e.g. 2024-01-31; default: now)")
         s.add_argument("-m", "--message", help="commit message")
+
+    s = cmd("backfill", cmd_backfill,
+            "deliver the dated snapshots of a manifest, oldest first (see docs/plan.md, 5c)")
+    table(s)
+    s.add_argument("--manifest", required=True,
+                   help="csv with the columns date;file and optionally table;label;encoding "
+                        "(files relative to the manifest)")
+    s.add_argument("--dry", action="store_true", help="check every entry and show the effect; "
+                                                      "write nothing")
+    encoding_option(s, "the encoding of the listed files (default utf-8; the manifest's "
+                       "encoding column overrides it)")
 
     s = cmd("delivery", None, "work with deliveries")
     dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")

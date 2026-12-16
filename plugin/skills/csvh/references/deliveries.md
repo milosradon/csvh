@@ -34,9 +34,7 @@ csvh insert|append|update|upsert|delete|apply|snapshot
   `2024-01-31T18:00:00+01:00`; without a zone, UTC). It dates the commit, so
   `show --at`, `trace` and `timeline` use it, and it is stored as `as_of` in
   the record. It must not lie before the table's last commit, nor in the
-  future. Use it to build a table's history from old extracts: create the
-  table with `csvh add FILE --key COLS --date D` from the first one, then
-  deliver the others with `snapshot --date`, oldest first.
+  future. To build a history from old extracts, see `csvh backfill` below.
 - `-m`: commit message. Without it, csvh writes one from the command, file
   name and counts, e.g. `delete discontinued.csv: +0 -1 ~0`.
 
@@ -104,6 +102,41 @@ csvh: error: column set differs from the table: missing column(s): name
 The row commands reject a file with an `_op` column, unless the table itself
 has an `_op` column (then only the row commands work). Deliveries are refused
 while the table has pending merge conflicts.
+
+## Building a history from old extracts: backfill
+
+When extracts with known dates exist, `csvh backfill` delivers them as dated
+snapshots, oldest first, one commit each. Create the table from the first
+extract with `add --date`, then list the others in a manifest: a csv with
+the columns `date` and `file` (relative to the manifest), and optionally
+`table`, `label` and `encoding` (that file's encoding, overriding
+`--encoding`).
+
+```
+$ cat history.csv
+date;file;label
+2024-02-29;extracts/2024-02.csv;erp
+2024-03-31;extracts/2024-03.csv;erp
+$ cp extracts/2024-01.csv products.csv
+$ csvh add products.csv --key id --date 2024-01-31
+$ csvh backfill --manifest history.csv --dry
+2024-02-29T00:00:00Z  products  extracts/2024-02.csv  +1 -0 ~1  20240229T000000Z-afa4d4-erp
+2024-03-31T00:00:00Z  products  extracts/2024-03.csv  +0 -1 ~1  20240331T000000Z-511f15-erp
+2 to deliver, 0 already applied (dry run: nothing written)
+$ csvh backfill --manifest history.csv
+```
+
+- Row order in the manifest doesn't matter; the dates do. Two entries for one
+  table on the same date are an error.
+- Every file is checked before the first commit.
+- An entry whose date and content are already in the history is skipped
+  (`already applied`), so a manifest can grow and be run again. A different
+  file for a date that already has a delivery is an error.
+- Dates must not lie before the table's last commit; unrelated commits don't
+  count, so this works on top of newer work in the repository. Inserting into
+  the past is not supported yet.
+- `-t TABLE` is the table for entries without a `table` column (default: the
+  only table).
 
 ## Producing a change set from the history
 

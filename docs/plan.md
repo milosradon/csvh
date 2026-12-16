@@ -185,10 +185,10 @@ Snapshots often exist before csvh is used, or turn up late: extracts whose creat
 
 **The history as a plan file.** `csvh history export [-t T]` writes, for each table, one row per first-parent commit that changed the table or added one of its delivery records:
 ```
-date,table,source,label
-2024-01-31,products,delivery:20240131T000000Z-3fa9c1-erp,erp
-2024-02-29,products,delivery:20240229T000000Z-77d0e2-erp,erp
-2024-03-15,products,commit:a1b2c3d,
+date;table;source;label
+2024-01-31;products;delivery:20240131T000000Z-3fa9c1-erp;erp
+2024-02-29;products;delivery:20240229T000000Z-77d0e2-erp;erp
+2024-03-15;products;commit:a1b2c3d;
 ```
 - `date`: the commit date. `label`: the delivery's label.
 - `source`:
@@ -224,8 +224,8 @@ date,table,source,label
 
 `--dry` runs the whole replay without writing anything, and prints the start point, one line per changed entry (`+a -d ~u`, or `moved`/`dropped`/`new`), the number of rewritten commits, and the failures.
 
-**`csvh backfill --manifest M [-t T] [--clone DIR] [--dry]`** adds snapshots to the current history; the history stays as it is otherwise. The manifest is a plan with file sources only (`date,file[,table][,label][,encoding]`; the `table` column may be left out with `-t`).
-- An entry whose hash and `as_of` are already among the table's deliveries is skipped and reported as already applied. A manifest can therefore keep growing and be run again.
+**`csvh backfill --manifest M [-t T] [--clone DIR] [--dry]`** adds snapshots to the current history; the history stays as it is otherwise. The manifest is a plan with file sources only: the columns `date` and `file`, and optionally `table`, `label` and `encoding`, in csvh's dialect (`;`). Without a `table` column, entries go to the `-t` table (default: the only one). Two entries for one table on the same date are an error.
+- An entry whose hash and `as_of` are already among the table's deliveries is skipped and reported as already applied. A manifest can therefore keep growing and be run again. A different file for an `as_of` that already has a delivery of the table is an error, so a corrected extract isn't silently added as a second state for the same date.
 - **All entries after the table's last commit:** they are appended in place, one dated snapshot delivery per entry, in date order. All files are checked first; if a commit fails anyway, the earlier ones stay, and running the manifest again continues.
 - **Any entry before the table's last commit:** `--clone DIR` is required. The manifest is merged into the exported plan and rebuilt as above.
 
