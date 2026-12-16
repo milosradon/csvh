@@ -59,14 +59,27 @@ def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
             yield r
 
 
+def read_snapshot(spec: TableSpec, data: bytes, filename: str, encoding: str = UTF8
+                  ) -> tuple[Iterator[Row], list[str]]:
+    """A snapshot file as the table's canonical rows, checked like a snapshot delivery.
+
+    The rows are lazy: errors in the file are raised while they are read.
+    Returns the rows and the warnings about the encoding.
+    """
+    header, rows, warnings = _decode(data, filename, normalize_encoding(encoding))
+    return snapshot_read(spec.schema, header, rows, op_column=OP_COLUMN,
+                         source=filename), warnings
+
+
 def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
             label: str = "", collect_changes: bool = False, write_to: Path | None = None,
-            encoding: str = UTF8) -> Prepared:
+            encoding: str = UTF8, as_of: str = "") -> Prepared:
     """Apply a delivered file to the table's HEAD state.
 
     The new state is streamed into ``write_to`` (if given); nothing in the
     repository changes. Errors in the delivered file are raised here.
-    ``encoding`` is the delivered file's; the table is always UTF-8.
+    ``encoding`` is the delivered file's; the table is always UTF-8. ``as_of``
+    (UTC ISO 8601) is the date the data is from, if given.
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
@@ -79,7 +92,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     encoding = normalize_encoding(encoding)
     header, rows, warnings = _decode(data, filename, encoding)
     prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label,
-                      encoding)
+                      encoding, as_of)
 
     changes: list[RowChange] = []
     summary = Summary()
@@ -108,6 +121,11 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     return Prepared(spec, record, keys_file, summary, changes, write_to, data, warnings)
 
 
+def record_bytes(record: DeliveryRecord) -> bytes:
+    """The record file's content."""
+    return (json.dumps(record.to_json(), indent=2, sort_keys=True) + "\n").encode()
+
+
 def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
     """Files to commit with a delivery: {path relative to root: bytes}."""
     d = record_dir(p.spec.name)
@@ -116,8 +134,7 @@ def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
     while (repo.root / d / f"{name}.json").exists():
         name = f"{p.record.name}-{n}"
         n += 1
-    files = {f"{d}/{name}.json":
-             (json.dumps(p.record.to_json(), indent=2, sort_keys=True) + "\n").encode()}
+    files = {f"{d}/{name}.json": record_bytes(p.record)}
     if p.keys_file is not None:
         files[f"{d}/{name}.keys.csv"] = to_bytes(*p.keys_file)
     if p.spec.keep_originals:

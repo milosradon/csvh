@@ -1,0 +1,416 @@
+"""Rebuilding a history from a plan (docs/plan.md, section 5c).
+
+The engine writes new commits into the repository's object database and moves
+no ref: the caller decides where the new tip goes (a fresh clone). Only the
+first-parent line of HEAD is rewritten; second parents of merges stay.
+
+Per table of the plan:
+- commits that aren't deliveries (``commit:``) are anchors: they stay where
+  they are and can't be dropped;
+- the largest set of entries whose order still fits the plan keeps its place
+  (``plan_keep``), so an unchanged plan rewrites nothing;
+- every other entry (a new snapshot file, a moved delivery) goes directly
+  before the table's next kept commit, or at the tip.
+From the first change on, every commit is rewritten; its table content is
+replayed (``algebra.replay``) and the delivery records follow.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .. import CsvhError, gitx
+from ..algebra import (DeliveryRecord, DeliveryReplay, PlanEntry, Provenance, ReplayError, Row,
+                       Summary, date_utc, delivery_name, delivery_rebuild,
+                       delivery_snapshot_record, plan_keep, replay_edit, rows_diff)
+from ..csvio import UTF8, to_bytes
+from ..gitx import Ident, LogEntry
+from .deliveries import DeliveryRef, load_record, read_snapshot, record_bytes
+from .errors import DomainError
+from .history import read_blob, record_dir
+from .plan import plan_history
+from .registry import TableSpec
+from .repo import ORIGINALS, Repo
+
+NEW, MOVED, REDATED, DROPPED, REPLAYED = "new", "moved", "redated", "dropped", "replayed"
+
+
+@dataclass
+class Step:
+    """What happened to one plan entry (for the report)."""
+
+    table: str
+    date: str
+    source: str
+    action: str                     # NEW, MOVED, REDATED, DROPPED, REPLAYED
+    summary: Summary | None = None  # the entry's effect on the table, if it has one
+    commit: str = ""                # the new commit ("" for DROPPED)
+
+
+@dataclass
+class Rebuilt:
+    start: str | None               # first old commit rewritten; None: nothing changed
+    rewritten: int                  # old commits that got a new id
+    tip: str                        # the new tip of the first-parent line
+    steps: list[Step] = field(default_factory=list)
+
+
+@dataclass
+class _Item:
+    """An entry of a table's new sequence."""
+
+    entry: PlanEntry
+    commit: str | None              # its existing commit, None for a new file
+    is_delivery: bool
+    keep: bool = False
+
+
+@dataclass
+class _Table:
+    spec: TableSpec
+    roles: dict[str, _Item]                                   # kept old commit -> item
+    redated: dict[str, _Item] = field(default_factory=dict)  # kept deliveries with a new date
+    gone: list[tuple[str, str, str]] = field(default_factory=list)  # (commit, name, date)
+
+
+def _where(entry: PlanEntry, source: str) -> str:
+    return f"{source} line {entry.line}" if entry.line else source
+
+
+def _git_date(date: str) -> str:
+    return f"{int(date_utc(date).timestamp())} +0000"
+
+
+class _Engine:
+    def __init__(self, repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
+                 encoding: str):
+        self.repo, self.git = repo, repo.git
+        self.plan_dir, self.source, self.encoding = plan_dir, source, encoding
+        head = gitx.rev_head(self.git)
+        if head is None:
+            raise DomainError("the repository has no commits")
+        self.head = head
+        self.chain: list[LogEntry] = gitx.git_log(self.git, "HEAD")
+        self.pos = {e.commit: i for i, e in enumerate(self.chain)}
+        self.tables: dict[str, _Table] = {}
+        self.inserts: dict[int, list[tuple[datetime, int, str, _Item]]] = {}
+        self.removed: set[int] = set()
+        self.overlay: dict[str, str | None] = {}      # record files of all later trees
+        self.names: dict[str, set[str]] = {}          # record names in use, per table
+        self.steps: list[Step] = []
+        self.cur: dict[str, str | None] = {}
+        reg = repo.registry_at("HEAD")       # a fresh clone has no working tree yet
+        groups: dict[str, list[PlanEntry]] = {}
+        for e in entries:
+            groups.setdefault(e.table, []).append(e)
+        for name, group in groups.items():
+            try:
+                spec = reg.select(name)
+            except DomainError as err:
+                raise DomainError(f"{_where(group[0], source)}: {err}") from None
+            self._plan_table(spec, group)
+
+    # ---- checking and placing ------------------------------------------------------
+
+    def _plan_table(self, spec: TableSpec, group: list[PlanEntry]) -> None:
+        old = plan_history(self.repo, spec)
+        by_source = {e.source: (e, c) for e, c in old}
+        commits = {c: (e, c) for e, c in old if e.commit is not None}
+        used: dict[str, int] = {}
+        now = datetime.now(timezone.utc)
+        items: list[_Item] = []
+        for e in group:
+            where = _where(e, self.source)
+            if date_utc(e.date) > now:
+                raise DomainError(f"{where}: {e.date} lies in the future")
+            hit = by_source.get(e.source)
+            if hit is None and e.commit is not None:
+                hits = [v for c, v in commits.items() if len(e.commit) >= 7
+                        and c.startswith(e.commit)]
+                if len(hits) > 1:
+                    raise DomainError(f"{where}: {e.source} is ambiguous")
+                hit = hits[0] if hits else None
+            if hit is None and (e.delivery is not None or e.commit is not None):
+                raise DomainError(f"{where}: {e.source} is not in the history of table "
+                                  f"{spec.name}")
+            if hit is not None:
+                old_entry, commit = hit
+                if commit in used:
+                    raise DomainError(f"{where}: {old_entry.source} is listed twice (see line "
+                                      f"{used[commit]})")
+                used[commit] = e.line
+                if old_entry.commit is not None and date_utc(e.date) != date_utc(old_entry.date):
+                    raise DomainError(f"{where}: {old_entry.source} isn't a delivery and can't "
+                                      f"be moved (its date is {old_entry.date})")
+                e = dataclasses.replace(e, source=old_entry.source)
+                items.append(_Item(e, commit, old_entry.delivery is not None))
+            else:
+                if not (self.plan_dir / e.source).is_file():
+                    raise DomainError(f"{where}: no such file: {e.source}")
+                items.append(_Item(e, None, True))
+        for e, c in old:
+            if e.commit is not None and c not in used:
+                raise DomainError(f"{self.source}: {e.source} ({e.date}) is missing; commits "
+                                  f"that aren't deliveries can't be dropped")
+
+        order = {id(it): k for k, it in enumerate(items)}
+        seq = sorted(items, key=lambda it: (date_utc(it.entry.date), order[id(it)]))
+        try:
+            keep = plan_keep([self.pos[it.commit] if it.commit else None for it in seq],
+                             [it.commit is not None and not it.is_delivery for it in seq])
+        except ValueError:
+            raise DomainError(f"{self.source}: the plan reorders commits of table {spec.name} "
+                              f"that aren't deliveries") from None
+        table = _Table(spec, {})
+        old_dates = {c: e.date for e, c in old}
+        old_names = {c: e.delivery for e, c in old if e.delivery}
+        first = min((self.pos[c] for _, c in old), default=len(self.chain))
+        for j, (it, k) in enumerate(zip(seq, keep)):
+            it.keep = k
+            if k:
+                table.roles[it.commit] = it            # type: ignore[index]
+                if it.is_delivery and date_utc(it.entry.date) != date_utc(
+                        old_dates[it.commit]):         # type: ignore[index]
+                    table.redated[it.commit] = it      # type: ignore[index]
+                continue
+            nxt = next((self.pos[s.commit] for s, kk in zip(seq[j + 1:], keep[j + 1:])
+                        if kk), len(self.chain))       # type: ignore[index]
+            if nxt <= first:
+                raise DomainError(f"{_where(it.entry, self.source)}: {it.entry.date} lies "
+                                  f"before table {spec.name} was added ({old_dates[old[0][1]]})")
+            self.inserts.setdefault(nxt, []).append(
+                (date_utc(it.entry.date), order[id(it)], spec.name, it))
+        kept = {it.commit for it in seq if it.keep}
+        for e, c in old:
+            if e.delivery is not None and c not in kept:
+                self._require_pure(spec, c, e.delivery)
+                self.removed.add(self.pos[c])
+                table.gone.append((c, e.delivery, e.date))
+        for c in table.redated:
+            table.gone.append((c, old_names[c], old_dates[c]))
+        self.tables[spec.name] = table
+        names = {Path(p).name[:-5] for p in gitx.tree_paths(self.git, "HEAD",
+                                                            record_dir(spec.name))
+                 if p.endswith(".json")}
+        self.names[spec.name] = names - {n for _, n, _ in table.gone}
+
+    def _require_pure(self, spec: TableSpec, commit: str, name: str) -> None:
+        """A delivery that moves or is dropped must hold nothing but the delivery."""
+        cspec = self.repo.spec_at(spec.name, commit) or spec
+        allowed = (f"{record_dir(spec.name)}/", f"{ORIGINALS}/{spec.name}/")
+        others = [p for p in gitx.hist_changed_paths(self.git, commit)
+                  if p != cspec.path and not p.startswith(allowed)]
+        if others:
+            raise DomainError(f"delivery {name} ({commit[:10]}) was committed together with "
+                              f"other files ({', '.join(others[:3])}); it can't be moved or "
+                              f"dropped")
+
+    # ---- rewriting ------------------------------------------------------------------
+
+    def run(self) -> Rebuilt:
+        changes = set(self.inserts) | self.removed | {
+            self.pos[c] for t in self.tables.values() for c in t.redated}
+        for t in self.tables.values():
+            for c, name, date in t.gone:
+                if self.pos[c] in self.removed:
+                    self.steps.append(Step(t.spec.name, date, f"delivery:{name}", DROPPED))
+        if not changes:
+            return Rebuilt(None, 0, self.head, [])
+        start = min(changes)
+        parent = (self.chain[start].parents[0] if self.chain[start].parents else None) \
+            if start < len(self.chain) else self.head
+        for name, t in self.tables.items():
+            self.cur[name] = self.repo.content_id(name, parent) if parent else None
+            for c, rec, _ in t.gone:
+                for p in gitx.tree_paths(self.git, c, record_dir(name)):
+                    if Path(p).name.startswith(rec + "."):
+                        self.overlay[p] = None
+                for p in gitx.tree_paths(self.git, c, f"{ORIGINALS}/{name}"):
+                    if Path(p).name == f"{rec}.csv":
+                        self.overlay[p] = None
+        # moved deliveries are reported once, when they are placed
+        self.steps = [s for s in self.steps
+                      if not any(it.entry.source == s.source for lst in self.inserts.values()
+                                 for *_, it in lst)]
+        rewritten = 0
+        new_parent = parent
+        for i in range(start, len(self.chain) + 1):
+            for *_, name, it in sorted(self.inserts.get(i, []), key=lambda x: x[:2]):
+                new_parent = self._insert(self.tables[name], it, new_parent)
+            if i == len(self.chain):
+                break
+            c = self.chain[i].commit
+            if i in self.removed:
+                continue
+            new = self._rewrite(c, new_parent)
+            rewritten += new != c
+            new_parent = new
+        return Rebuilt(self.chain[start].commit if start < len(self.chain) else None,
+                       rewritten, new_parent or self.head, self.steps)
+
+    def _rows(self, spec: TableSpec, blob: str | None) -> Iterator[Row]:
+        return read_blob(self.repo, spec.schema, blob, blob[:10]) if blob else iter(())
+
+    def _write(self, spec: TableSpec, rows: Iterable[Row]) -> str:
+        return gitx.obj_blob_write(self.git, to_bytes(spec.schema.columns, rows))
+
+    def _summary(self, spec: TableSpec, old: str | None, new: str | None) -> Summary:
+        s = Summary()
+        for ch in rows_diff(spec.schema, self._rows(spec, old), self._rows(spec, new)):
+            s.add(ch)
+        return s
+
+    def _name(self, table: str, record: DeliveryRecord) -> str:
+        base = name = record.name
+        n = 2
+        while name in self.names[table]:
+            name, n = f"{base}-{n}", n + 1
+        self.names[table].add(name)
+        return name
+
+    def _record_files(self, spec: TableSpec, name: str, record: DeliveryRecord,
+                      keys: tuple | None, original: str | None) -> None:
+        """Put a delivery's record (and keys file, original) into all later trees."""
+        d = record_dir(spec.name)
+        self.overlay[f"{d}/{name}.json"] = gitx.obj_blob_write(self.git, record_bytes(record))
+        self.overlay[f"{d}/{name}.keys.csv"] = \
+            gitx.obj_blob_write(self.git, to_bytes(*keys)) if keys is not None else None
+        if original is not None:
+            self.overlay[f"{ORIGINALS}/{spec.name}/{name}.csv"] = original
+
+    def _replay_delivery(self, spec: TableSpec, commit: str, name: str, as_of: str | None
+                         ) -> tuple[str, DeliveryRecord, tuple | None]:
+        """Replay an existing delivery on the current state: (blob, record, keys file)."""
+        ref = DeliveryRef(spec.name, name, f"{record_dir(spec.name)}/{name}.json", commit)
+        record, keys = load_record(self.repo, ref)
+        header, delivered = delivery_rebuild(
+            spec.schema, record, self._rows(spec, self.repo.content_id(spec.name, commit)), keys)
+        if as_of is not None:
+            record = dataclasses.replace(
+                record, provenance=dataclasses.replace(record.provenance, as_of=as_of))
+        replay = DeliveryReplay(spec.schema, record, header, delivered,
+                                self._rows(spec, self.cur[spec.name]))
+        blob = self._write(spec, replay.rows)
+        new_record, new_keys = replay.record()
+        return blob, new_record, new_keys
+
+    def _insert(self, t: _Table, it: _Item, parent: str | None) -> str:
+        spec, e = t.spec, it.entry
+        path = (self.repo.spec_at(spec.name, parent) or spec).path if parent else spec.path
+        before = self.cur[spec.name]
+        try:
+            if it.commit is None:                      # a new snapshot file
+                data = (self.plan_dir / e.source).read_bytes()
+                rows, _ = read_snapshot(spec, data, e.source, e.encoding or self.encoding)
+                blob = self._write(spec, rows)
+                record = delivery_snapshot_record(Provenance(
+                    hashlib.sha256(data).hexdigest(), e.source, Provenance.now(), e.label,
+                    e.encoding or self.encoding, e.date))
+                name = self._name(spec.name, record)
+                original = gitx.obj_blob_write(self.git, data) if spec.keep_originals else None
+                self._record_files(spec, name, record, None, original)
+                summary = self._summary(spec, before, blob)
+                message = f"snapshot {Path(e.source).name}: {summary}\n".encode()
+                author = gitx.obj_ident(self.git, "AUTHOR")
+                committer = gitx.obj_ident(self.git, "COMMITTER")
+                action = NEW
+            else:                                      # a moved delivery
+                old_name = e.delivery or ""
+                blob, record, keys = self._replay_delivery(spec, it.commit, old_name, e.date)
+                name = self._name(spec.name, record)
+                original = self.repo.objects.object_id(
+                    f"{it.commit}:{ORIGINALS}/{spec.name}/{old_name}.csv")
+                self._record_files(spec, name, record, keys, original)
+                summary = self._summary(spec, before, blob)
+                info = gitx.obj_commit_read(self.git, it.commit)
+                message, author, committer = info.message, info.author, info.committer
+                action = MOVED
+        except (CsvhError, OSError) as err:
+            raise DomainError(f"cannot rebuild: {_where(e, self.source)}: {err}") from None
+        date = _git_date(e.date)
+        tree = gitx.obj_tree_edit(self.git, parent, {**self.overlay, path: blob})
+        new = gitx.obj_commit_write(self.git, tree, (parent,) if parent else (), message,
+                                    Ident(author.name, author.email, date),
+                                    Ident(committer.name, committer.email, date))
+        self.cur[spec.name] = blob
+        self.steps.append(Step(spec.name, e.date, e.source if action == NEW
+                               else f"delivery:{name}", action, summary, new))
+        return new
+
+    def _rewrite(self, c: str, parent: str | None) -> str:
+        info = gitx.obj_commit_read(self.git, c)
+        old_parent = info.parents[0] if info.parents else None
+        changes: dict[str, str | None] = {}
+        author, committer = info.author, info.committer
+        for name, t in self.tables.items():
+            spec = t.spec
+            cspec = self.repo.spec_at(name, c)
+            blob_c = self.repo.content_id(name, c)
+            blob_p = self.repo.content_id(name, old_parent) if old_parent else None
+            before = self.cur[name]
+            it = t.roles.get(c)
+            redate = t.redated.get(c)
+            name_now = ""
+            try:
+                if it is None:
+                    content = before                   # not a commit of this table
+                elif before == blob_p and redate is None:
+                    content = blob_c                   # same base: unchanged
+                elif it.is_delivery:
+                    old_name = it.entry.delivery or ""
+                    content, record, keys = self._replay_delivery(
+                        spec, c, old_name, redate.entry.date if redate else None)
+                    name_now = self._name(name, record) if redate else old_name
+                    original = self.repo.objects.object_id(
+                        f"{c}:{ORIGINALS}/{name}/{old_name}.csv")
+                    self._record_files(spec, name_now, record, keys, original)
+                    if redate:
+                        date = _git_date(redate.entry.date)
+                        author = Ident(author.name, author.email, date)
+                        committer = Ident(committer.name, committer.email, date)
+                elif blob_c is None:
+                    content = None                     # the table was removed here
+                elif blob_p is None:
+                    if before is not None:
+                        raise ReplayError("the table already exists before it is added")
+                    content = blob_c
+                else:
+                    content = self._write(spec, replay_edit(
+                        spec.schema, self._rows(spec, blob_p), self._rows(spec, before),
+                        self._rows(spec, blob_c)))
+            except CsvhError as err:
+                what = it.entry.source if it else "commit"
+                subject = (info.message.decode(errors="replace").splitlines() or [""])[0]
+                raise DomainError(f"cannot rebuild: {what} at {c[:10]} ({subject}): "
+                                  f"{err}") from None
+            if cspec is not None:
+                changes[cspec.path] = content
+            self.cur[name] = content
+            if it is not None and (content != blob_c or redate):
+                action = REDATED if redate else REPLAYED
+                src = it.entry.source if not redate else f"delivery:{name_now}"
+                self.steps.append(Step(name, it.entry.date, src, action,
+                                       self._summary(spec, before, content)))
+        tree = gitx.obj_tree_edit(self.git, c, {**self.overlay, **changes})
+        parents = ((parent,) if parent else ()) + info.parents[1:]
+        new = gitx.obj_commit_write(self.git, tree, parents, info.message, author, committer)
+        for s in self.steps:
+            if s.commit == "" and s.action in (REDATED, REPLAYED):
+                s.commit = new
+        return new
+
+
+def rebuild_history(repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
+                    encoding: str = UTF8) -> Rebuilt:
+    """Write the history a plan describes into the repository's objects; move no ref.
+
+    ``plan_dir`` is where file sources are relative to; ``encoding`` is their
+    default encoding. Raises DomainError for an invalid plan or a commit that
+    can't be replayed; nothing then points to the objects written so far.
+    """
+    return _Engine(repo, entries, plan_dir, source, encoding).run()

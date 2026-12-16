@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .. import gitx
-from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, rows_diff,
-                       rows_diff_pair_hunks)
+from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, date_format, date_utc,
+                       rows_diff, rows_diff_pair_hunks)
 from ..store import parse_canonical
 from .errors import DomainError
+from .registry import TableSpec
 from .repo import DELIVERIES, Repo
 
 WORKING = None  # stands for the working file in diff()
@@ -73,6 +75,43 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
         if spec is not None:
             prev_path = spec.path
     return out
+
+
+def state_at(repo: Repo, name: str, epoch: int, rev: str = "HEAD") -> TableState | None:
+    """The table's last state at or before a Unix time, among the commits that changed it.
+
+    Unrelated commits are not considered: they may carry any date (section 5c).
+    """
+    found = None
+    for s in table_history(repo, name, [rev]):
+        if date_utc(s.date).timestamp() <= epoch:
+            found = s
+    return found
+
+
+def last_change(repo: Repo, spec: TableSpec) -> tuple[datetime, str] | None:
+    """(date, commit) of the table's last first-parent commit: one that changed
+    its file or added one of its delivery records. Unrelated commits don't count."""
+    if not gitx.rev_head(repo.git):
+        return None
+    last = gitx.hist_last_touching(repo.git, "HEAD", spec.path, record_dir(spec.name))
+    return (date_utc(last.date), last.commit) if last is not None else None
+
+
+def require_date(repo: Repo, spec: TableSpec | None, when: datetime, what: str = "--date"
+                 ) -> None:
+    """A dated delivery or add: not in the future, and not before the table's last commit.
+
+    Dates increase per table (section 5c); ``spec`` is None for a table being added.
+    """
+    if when > datetime.now(timezone.utc):
+        raise DomainError(f"{what} {date_format(when)} lies in the future")
+    last = last_change(repo, spec) if spec is not None else None
+    if last is not None and when < last[0]:
+        raise DomainError(
+            f"{what} {date_format(when)} lies before the last commit of table {spec.name} "
+            f"({date_format(last[0])}, {last[1][:10]}); a table's dates must keep "
+            f"increasing, and inserting into its past is not supported yet")
 
 
 def read_blob(repo: Repo, schema: Schema, blob: str, source: str) -> Iterator:

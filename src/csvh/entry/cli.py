@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
-from ..algebra import Summary, rows_diff_summarize
+from ..algebra import Summary, date_format, date_utc, rows_diff_summarize
 from ..csvio import UTF8, normalize_encoding
 from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
                       describe_editions, diff_files, merge_files, merge_registries,
@@ -18,7 +18,7 @@ from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, 
 from ..gitx import GitError
 from .. import workflows as wf
 from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
-                     write_changes, write_rows)
+                     warn_if_unignored, write_changes, write_rows)
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT, EXIT_EDITION = 0, 1, 2, 3, 4, 5
 INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "merge-registry", "hook"}
@@ -75,7 +75,7 @@ def cmd_add(args) -> int:
     keys = [k.strip() for k in (args.key or "").split(",") if k.strip()]
     _, msgs = wf.add_table(_repo(), Path(args.file), keys, args.name, args.message,
                            install_command(), keep_originals=args.keep_originals,
-                           encoding=args.encoding)
+                           encoding=args.encoding, date=args.date)
     for m in msgs:
         if m.startswith("warning: "):
             warn(m.removeprefix("warning: "))
@@ -138,7 +138,7 @@ def cmd_deliver(args) -> int:
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,
-                           inbox_file=inbox, encoding=args.encoding)
+                           inbox_file=inbox, encoding=args.encoding, date=args.date)
     for w in p.warnings:
         warn(w)
     if args.dry:
@@ -148,6 +148,38 @@ def cmd_deliver(args) -> int:
             sink.line(f"{p.summary}  (dry run: nothing written)")
         return EXIT_OK
     print(f"delivered {p.record.name} to {p.spec.name}: {p.summary} (commit {commit[:10]})")
+    return EXIT_OK
+
+
+def cmd_backfill(args) -> int:
+    repo = _repo()
+    manifest = input_path(repo, args.manifest)
+    items, rebuilt = wf.backfill(repo, manifest, args.table, dry=args.dry,
+                                 encoding=args.encoding, source=args.manifest,
+                                 clone=Path(args.clone) if args.clone else None,
+                                 install_command=install_command())
+    counts = {"new": 0, "past": 0, "applied": 0, "delivered": 0}
+    for i in items:
+        warn_if_unignored(repo, i.entry.path)
+        for w in i.warnings:
+            warn(w)
+        counts[i.status] += 1
+        head = f"{date_format(i.entry.when)}  {i.spec.name}  {i.entry.file}"
+        if i.status == "applied":
+            print(f"{head}  already applied ({i.name})")
+        elif rebuilt is None:
+            commit = f" (commit {i.commit[:10]})" if i.commit else ""
+            print(f"{head}  {i.summary}  {i.name}{commit}")
+    if rebuilt is not None:
+        _print_rebuilt(rebuilt, args.clone, args.dry)
+        n = counts["new"] + counts["past"]
+        print(f"{n} {'to deliver' if args.dry else 'delivered'} into the clone, "
+              f"{counts['applied']} already applied")
+    elif args.dry:
+        print(f"{counts['new']} to deliver, {counts['applied']} already applied "
+              f"(dry run: nothing written)")
+    else:
+        print(f"{counts['delivered']} delivered, {counts['applied']} already applied")
     return EXIT_OK
 
 
@@ -265,6 +297,38 @@ def cmd_timeline(args) -> int:
     with _sink(args, repo) as sink:
         write_rows(sink, header, rows, args.format)
     return EXIT_OK
+
+
+def cmd_history_export(args) -> int:
+    repo = _repo()
+    header, rows = wf.history_export(repo, args.table)
+    with _sink(args, repo) as sink:
+        write_rows(sink, header, rows, args.format)
+    return EXIT_OK
+
+
+def cmd_history_rebuild(args) -> int:
+    repo = _repo()
+    plan = input_path(repo, args.plan)
+    r = wf.history_rebuild(repo, plan, Path(args.clone) if args.clone else None, dry=args.dry,
+                           encoding=args.encoding, source=args.plan,
+                           install_command=install_command())
+    _print_rebuilt(r, args.clone, args.dry)
+    return EXIT_OK
+
+
+def _print_rebuilt(r, clone: str | None, dry: bool) -> None:
+    for s in r.steps:
+        counts = f"  {s.summary}" if s.summary is not None else ""
+        commit = f"  (commit {s.commit[:10]})" if s.commit and not dry else ""
+        print(f"{s.date}  {s.table}  {s.source}  {s.action}{counts}{commit}")
+    if r.start is None and not r.steps:
+        what = "the plan matches the history: nothing to rebuild"
+    elif r.start is None:
+        what = "new commits appended at the tip"
+    else:
+        what = f"rebuilt from {r.start[:10]} on: {r.rewritten} commit(s) rewritten"
+    print(f"{what} (dry run: nothing written)" if dry else f"{what}; the result is in {clone}")
 
 
 def cmd_compare(args) -> int:
@@ -444,6 +508,17 @@ def encoding_option(s, help_: str = "the file's encoding (default utf-8)") -> No
                    help=help_ + ", e.g. cp1252 or latin-1")
 
 
+def _date(value: str):
+    try:
+        return date_utc(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def date_option(s, help_: str) -> None:
+    s.add_argument("--date", type=_date, default=None, metavar="DATE", help=help_)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="csvh", description="Historized csv tables on top of git.")
     p.add_argument("--version", action="version",
@@ -482,6 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keep-originals", action="store_true",
                    help="also store the original bytes of every delivered file")
     encoding_option(s, "the file's encoding; it is converted to UTF-8 in place")
+    date_option(s, "date of the table's first state (ISO 8601; default: now)")
     s.add_argument("-m", "--message")
 
     s = cmd("rm", cmd_rm, "stop tracking a table (the csv stays in git)")
@@ -505,7 +581,45 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
         s.add_argument("--label", default="", help="label for the delivery record")
         encoding_option(s)
+        date_option(s, "the date the data is from (ISO 8601, e.g. 2024-01-31; default: now)")
         s.add_argument("-m", "--message", help="commit message")
+
+    s = cmd("backfill", cmd_backfill,
+            "deliver the dated snapshots of a manifest, oldest first (see docs/plan.md, 5c)")
+    table(s)
+    s.add_argument("--manifest", required=True,
+                   help="csv with the columns date;file and optionally table;label;encoding "
+                        "(files relative to the manifest)")
+    s.add_argument("--dry", action="store_true", help="check every entry and show the effect; "
+                                                      "write nothing")
+    encoding_option(s, "the encoding of the listed files (default utf-8; the manifest's "
+                       "encoding column overrides it)")
+    s.add_argument("--clone", metavar="DIR",
+                   help="needed when an entry lies before its table's last commit: build "
+                        "the rewritten history in this new folder; this repository doesn't "
+                        "change")
+
+    s = cmd("history", None, "the history as a plan file (see docs/plan.md, 5c)")
+    hsub = s.add_subparsers(dest="history_command", required=True, metavar="SUBCOMMAND")
+    s = hsub.add_parser("export", help="write the history as a plan: one row per commit that "
+                                       "changed the table",
+                        description="write the history of a table (default: every table) as a "
+                                    "plan: date;table;source;label, one row per commit that "
+                                    "changed the table")
+    s.set_defaults(func=cmd_history_export)
+    s.add_argument("-t", "--table", help="table name (default: every table)")
+    out(s, ("csv", "json", "table"), "csv")
+    s = hsub.add_parser("rebuild", help="build the history a plan describes, in a new clone",
+                        description="build the history a plan describes (date;table;source"
+                                    "[;label][;encoding]) in a new clone; this repository "
+                                    "doesn't change")
+    s.set_defaults(func=cmd_history_rebuild)
+    s.add_argument("--plan", required=True, help="the plan file (file sources are relative "
+                                                 "to it)")
+    s.add_argument("--clone", metavar="DIR", help="new folder for the rebuilt clone")
+    s.add_argument("--dry", action="store_true", help="rebuild in a temporary clone, report, "
+                                                      "and remove it")
+    encoding_option(s, "the default encoding of snapshot files in the plan")
 
     s = cmd("delivery", None, "work with deliveries")
     dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")

@@ -50,7 +50,7 @@ name, rows by key).
 ```
 csvh show                       # HEAD
 csvh show HEAD~3
-csvh show --at 2026-03-10       # last commit at or before the date
+csvh show --at 2026-03-10       # the table's last commit at or before the date
 csvh show --format table        # aligned, for reading
 csvh show --format json
 ```
@@ -107,6 +107,54 @@ or `T < _valid_to`). Timestamps are ISO 8601 with offset.
 
 Rebuilds a delivered change set from its record. See
 [deliveries.md](deliveries.md#delivery-records).
+
+## history export
+
+The history as a plan: one row per first-parent commit that changed the
+table or added one of its delivery records. Unrelated commits aren't listed.
+Without `-t`, every table, grouped by name; within a table, commit order.
+
+```
+$ csvh history export -t products
+date;table;source;label
+2024-01-31T00:00:00Z;products;commit:12d4486a5d84e3c67bb55f32cadce389e38f5319;
+2024-02-29T00:00:00Z;products;delivery:20240229T000000Z-afa4d4-erp;erp
+2024-03-31T00:00:00Z;products;delivery:20240331T000000Z-511f15-erp;erp
+2026-12-16T03:09:07Z;products;commit:f20060ea66c9bf60d11218c3a88335338d17f002;
+```
+
+`date` is the commit date (UTC). `source` is `delivery:<id>` for a delivery,
+or `commit:<sha>` for anything else that changed the table (`add`, a hand
+edit, a merge). `--format json|table` available.
+
+## history rebuild
+
+Builds the history an edited plan describes, in a **new clone**; this
+repository doesn't change. In the plan you can:
+
+- re-date or move a delivery (change its `date`),
+- drop a delivery (delete its row),
+- add a snapshot file (`source` = a path relative to the plan; optional
+  `encoding` column).
+
+`commit:` rows (add, hand edits, merges) must stay, with their dates. The
+commits after the first change are rewritten: snapshots are their own rows,
+change-set deliveries are applied again with their command and strict
+checks, hand edits and merges carry over only the cells they changed.
+
+```
+$ csvh history export > plan.csv
+$ echo "2024-02-15;products;extracts/late.csv;erp" >> plan.csv
+$ csvh history rebuild --plan plan.csv --clone ../products-rebuilt --dry
+2024-02-15T00:00:00Z  products  extracts/late.csv  new  +0 -0 ~1
+rebuilt from 2b5bdfe269 on: 3 commit(s) rewritten (dry run: nothing written)
+$ csvh history rebuild --plan plan.csv --clone ../products-rebuilt
+```
+
+A failure (e.g. `cell conflict at key (id=1), column w`, or an `insert` of a
+key the new snapshot already has) aborts without creating the clone. Every
+commit from the first change on gets a new id, also unrelated ones: replacing
+a pushed history with the clone means a force push.
 
 ## compare
 

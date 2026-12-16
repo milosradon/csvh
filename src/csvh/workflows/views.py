@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (Key, Row, RowChange, Summary, history_timeline, history_trace,
+from ..algebra import (PLAN_COLUMNS, Key, Row, RowChange, Summary, history_timeline, history_trace,
                        history_versions, rows_diff_summarize)
 from ..csvio import UTF8, decode, parse_line, read_csv
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
-                      diff, diff_blobs, read_blob, steps, table_history)
+                      diff, diff_blobs, export_plan, read_blob, state_at, steps, table_history)
 
 
 @dataclass
@@ -49,9 +49,19 @@ def status(repo: Repo) -> list[TableStatus]:
 
 def show(repo: Repo, name: str | None, rev: str | None = None, at: str | None = None
          ) -> tuple[TableSpec, str, Iterator[Row]]:
-    """The table at a revision (default HEAD) or at a date."""
+    """The table at a revision (default HEAD) or at a date.
+
+    A date picks the table's last commit at or before it, among the commits that
+    changed the table (section 5c).
+    """
     spec = repo.registry().select(name)
-    commit = gitx.rev_before(repo.git, at) if at else gitx.rev_resolve(repo.git, rev or "HEAD")
+    if at:
+        state = state_at(repo, spec.name, gitx.rev_date_epoch(repo.git, at))
+        if state is None or state.blob is None:
+            raise DomainError(f"table {spec.name} does not exist at {at}")
+        commit = state.commit
+    else:
+        commit = gitx.rev_resolve(repo.git, rev or "HEAD")
     blob = repo.content_id(spec.name, commit)
     if blob is None:
         raise DomainError(f"table {spec.name} does not exist at {rev or at}")
@@ -141,6 +151,14 @@ def timeline_view(repo: Repo, name: str | None, revs: list[str]):
     versions = history_versions(spec.schema, steps(repo, spec.schema, states, from_start=True))
     header, rows = history_timeline(spec.schema, versions)
     return spec, header, rows
+
+
+def history_export(repo: Repo, name: str | None = None
+                   ) -> tuple[tuple[str, ...], list[tuple[str, ...]]]:
+    """The history of one table, or of all tables (by name), as a plan (section 5c)."""
+    reg = repo.registry()
+    specs = [reg.select(name)] if name else [reg.tables[n] for n in sorted(reg.tables)]
+    return PLAN_COLUMNS, [e.row() for spec in specs for e in export_plan(repo, spec)]
 
 
 def compare_view(repo: Repo, name: str | None, rev_a: str, rev_b: str
