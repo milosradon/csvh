@@ -13,7 +13,8 @@ from .git import (ZERO, CommitInfo, GitHunk, GitRepo, Ident, LogEntry, ObjectRea
                   index_has, index_is_unmerged, obj_blob_id, obj_blob_write, obj_commit_read,
                   obj_commit_write, obj_ident, obj_tree_edit, repo_busy, repo_clone_local,
                   repo_git_dir, repo_ignores, repo_path, repo_toplevel, rev_branch,
-                  rev_date_epoch, rev_head, rev_resolve, rev_set_branch, run, run_attached,
+                  rev_date_epoch, rev_first_parents, rev_head, rev_is_ancestor, rev_is_commit,
+                  rev_resolve, rev_set_branch, rev_set_ref, run, run_attached,
                   run_text, tree_paths)
 
 __all__ = ["ZERO", "CommitInfo", "GitError", "GitHunk", "GitRepo", "Ident", "LogEntry",
@@ -23,5 +24,6 @@ __all__ = ["ZERO", "CommitInfo", "GitError", "GitHunk", "GitRepo", "Ident", "Log
            "index_blob_id", "index_has", "index_is_unmerged", "obj_blob_id", "obj_blob_write",
            "obj_commit_read", "obj_commit_write", "obj_ident", "obj_tree_edit", "repo_busy",
            "repo_clone_local", "repo_git_dir", "repo_ignores", "repo_path", "repo_toplevel",
-           "rev_branch", "rev_date_epoch", "rev_head", "rev_resolve", "rev_set_branch", "run",
+           "rev_branch", "rev_date_epoch", "rev_first_parents", "rev_head", "rev_is_ancestor",
+           "rev_is_commit", "rev_resolve", "rev_set_branch", "rev_set_ref", "run",
            "run_attached", "run_text", "tree_paths"]

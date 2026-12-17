@@ -12,7 +12,8 @@ from ..algebra import (PLAN_COLUMNS, Key, Row, RowChange, Summary, history_timel
                        history_versions, rows_diff_summarize)
 from ..csvio import UTF8, decode, parse_line, read_csv
 from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
-                      diff, diff_blobs, empty_id, export_plan, read_blob, state_at, steps, table_history)
+                      RebuildRecord, diff, diff_blobs, empty_id, export_plan,
+                      rebuild_records, read_blob, state_at, steps, table_history)
 
 
 @dataclass
@@ -155,6 +156,11 @@ def timeline_view(repo: Repo, name: str | None, revs: list[str]):
     versions = history_versions(spec.schema, steps(repo, spec.schema, states, from_start=True))
     header, rows = history_timeline(spec.schema, versions)
     return spec, header, rows
+
+
+def history_rebuilds(repo: Repo) -> list[RebuildRecord]:
+    """The rebuild records on the current branch, oldest first (section 5c, step 8)."""
+    return rebuild_records(repo, "HEAD")
 
 
 def history_export(repo: Repo, name: str | None = None

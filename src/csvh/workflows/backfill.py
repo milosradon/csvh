@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError
-from ..algebra import SNAPSHOT, PlanEntry, Provenance, Row, Summary, delivery_name, rows_diff
-from ..csvio import UTF8
+from ..algebra import (PLAN_COLUMNS, SNAPSHOT, PlanEntry, Provenance, Row, Summary,
+                       delivery_name, rows_diff)
+from ..csvio import UTF8, to_bytes
 from ..domain import (DomainError, ManifestEntry, Rebuilt, Repo, TableSpec, applied_deliveries,
                       export_plan, last_change, read_blob, read_manifest, read_snapshot)
 from .common import require_committed_and_clean
@@ -109,8 +110,11 @@ def _rebuild(repo: Repo, items: list[BackfillItem], manifest: Path, source: str,
     entries += [PlanEntry(i.entry.as_of, i.spec.name, i.entry.file, i.entry.label,
                           i.entry.encoding, line=i.entry.line)
                 for i in items if i.status in (NEW, PAST)]
+    plan = to_bytes(PLAN_COLUMNS + ("encoding",),
+                    (e.row() + (e.encoding,) for e in entries))
     return rebuild_into_clone(repo, entries, manifest.resolve().parent, source, clone,
-                              dry=dry, encoding=encoding, install_command=install_command)
+                              plan_bytes=plan, command="backfill", dry=dry,
+                              encoding=encoding, install_command=install_command)
 
 
 def _order(e: ManifestEntry) -> tuple[datetime, int]:

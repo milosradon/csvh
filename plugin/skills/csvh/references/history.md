@@ -157,6 +157,28 @@ key the new snapshot already has) aborts without creating the clone. Every
 commit from the first change on gets a new id, also unrelated ones: replacing
 a pushed history with the clone means a force push.
 
+The clone's last commit is `csvh: rebuild record` (also after
+`backfill --clone`). It adds `.csvh/rebuilds/<time>-<old tip>.json` and a copy
+of the plan used: the command, the old tip, `base` (the last commit kept), the
+changed entries, and an old → new map of every rewritten commit, with whether
+the old one was signed. The local ref `refs/csvh/rebuilt/<old tip>` keeps the
+old commits reachable in the clone. `--dry` and unchanged plans write no
+record. Never edit or delete these files: `csvh check` reports it, and also a
+rebuild record whose commit was rewritten without a later record (a plain
+`git rebase` over it).
+
+## history rebuilds
+
+```
+$ csvh history rebuilds
+2026-12-16T14:00:00Z  backfill  old tip 5d90233dc5  base 4399827148  4 commit(s) rewritten  (20261216T140000Z-5d90233dc5)
+    2026-03-15T00:00:00Z  prices  2026-03-15.csv  new
+    2026-05-31T00:00:00Z  prices  2026-05.csv  new
+```
+
+One block per record on the current branch, oldest first. `--format json`
+gives the records themselves, plus `name` and `commit`.
+
 ## compare
 
 Lines up the first-parent histories of two revisions **by content**. Commit

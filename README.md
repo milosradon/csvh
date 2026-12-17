@@ -85,6 +85,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | | `csvh compare A B` | compare two histories by content |
 | | `csvh history export` | the history as a plan: one row per delivery or other commit of a table |
 | | `csvh history rebuild --plan P --clone DIR` | build the history an edited plan describes in a new clone (insert, move, drop deliveries) |
+| | `csvh history rebuilds` | the rebuild records: when a history was rewritten, from which old tip, what changed |
 | | `csvh check [A..B]` | validate the committed history |
 | merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
 

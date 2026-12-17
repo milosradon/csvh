@@ -233,6 +233,7 @@ date;table;source;label
      "branch": "main",
      "old_tip": "<sha>",                       // HEAD of the repository it ran in
      "base": "<sha>",                          // last commit kept unchanged; null if none
+     "tip": "<sha>",                           // the rebuilt tip: the record commit's parent
      "plan": {"file": "plan.csv", "sha256": "…"},
      "entries": [                              // the report: one per changed entry
        {"table": "prices", "date": "2026-03-15T00:00:00Z", "source": "2026-03-15.csv",
@@ -252,8 +253,8 @@ date;table;source;label
    - `commits` maps old ids to new ones, so references to old commits (tickets, other branches, the signatures lost in step 5) can be followed into the new history. `signed` says the old commit carried a signature, which can still be checked on the old commit where it is kept.
    - The clone also gets the ref `refs/csvh/rebuilt/<old tip, 10 hex>` on the old tip, so the old commits stay reachable there. It is a local ref: `git push` doesn't send it, and the record doesn't depend on it.
    - The record commit touches no table and no delivery record, so it is an unrelated commit for every table's dates and views; its date is now. A later rebuild of the clone carries it forward like any other unrelated commit, so records accumulate, oldest first.
-   - `--dry` and a failed rebuild write no record. A rebuild that changes nothing writes no clone at all (as before) and therefore no record.
-   - **`check`** verifies each record that a commit adds: `base` is an ancestor of the record commit, the plan file matches its hash, and every `new` commit is on the record commit's first-parent line. If `old_tip` is present in the repository, it also checks that `base` is its ancestor and that every `old` commit is on its first-parent line.
+   - `--dry` and a failed rebuild write no record, and neither does a rebuild that changes nothing (its clone is the unchanged history).
+   - **`check`** verifies each record that a commit adds. The plan file must match its hash. If the record commit's parent is still the record's `tip`, `base` and every `new` commit must be on the record commit's first-parent line, and, if `old_tip` is present in the repository, `base` and every `old` commit on the old tip's first-parent line. If the parent is no longer `tip`, the record commit was rewritten since, and only a later rebuild may have done that: a later record on the same line must map an old commit to the record commit. A rewrite with plain git (rebase, amend) is thus reported. Records are never changed: a commit that modifies or deletes a file in `.csvh/rebuilds/` is an error as well.
    - **`csvh history rebuilds [--format text|json]`** lists the records on the current branch: date, command, old tip, base, number of rewritten commits and the changed entries.
    - `.csvh/rebuilds/` is tracked, like the delivery records. Older csvh ignores the folder and the commit, so this needs no new edition (see 13).
 
@@ -456,7 +457,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 
 **Visibility.** `csvh status` and `csvh tables --format json` show the repository's edition. `csvh check` reports the edition of each commit it checked when the range crosses an upgrade.
 
-**Tests.** A frozen fixture repository per edition (a tarball under `tests/fixtures/`, created once by the release that introduced the edition) on which every history view and `check` must keep working; tests that an edition newer than `EDITION` is refused by every command, driver and hook; and `upgrade` round trips: `show` before and after gives the same rows.
+**Tests.** A frozen fixture repository per edition (a tarball under `tests/fixtures/`, created once by the release that introduced the edition) on which every history view and `check` must keep working and give the same output. Text and csv views stay byte for byte the same; a json view may gain keys, but every key it had keeps its value, so a new field (such as `kind` in `log`) needs no new edition; tests that an edition newer than `EDITION` is refused by every command, driver and hook; and `upgrade` round trips: `show` before and after gives the same rows.
 
 **First step (edition 1, no upgrade yet):** replace the `format` key of `tables.json` by `"edition": 1` and drop the one in delivery records, add `EDITION`/`READS`, the version output, the "upgrade csvh" error with its exit code, the install level and its warning, the `tables.json` merge driver, and the fixture for edition 1. `csvh upgrade` and the cross-edition diff come with the first real edition change.
 

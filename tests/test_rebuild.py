@@ -1,7 +1,9 @@
 """history rebuild and backfill --clone (docs/plan.md, section 5c)."""
 
 import csv
+import hashlib
 import io
+import json
 import shutil
 
 import pytest
@@ -53,8 +55,8 @@ def rows(text):
     return list(csv.DictReader(io.StringIO(text), delimiter=";"))
 
 
-def head(repo):
-    return git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+def head(repo, rev="HEAD"):
+    return git("rev-parse", rev, cwd=repo).stdout.strip()
 
 
 def log(repo):
@@ -95,9 +97,9 @@ def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
     assert log(c) == ["work 1", "csvh: create table p", "snapshot jan.csv: +2 -0 ~0", "work 2",
                       "snapshot jan15.csv: +0 -0 ~1",
                       "snapshot feb.csv: +1 -0 ~1", "upsert mar.csv: +0 -0 ~1", "hand edit",
-                      "work 3"]
+                      "work 3", "csvh: rebuild record"]
     # unchanged prefix, unrelated content, the hand edit's cell, the working tree
-    assert git("rev-parse", "HEAD~5", cwd=c).stdout == git("rev-parse", "HEAD~4",
+    assert git("rev-parse", "HEAD~6", cwd=c).stdout == git("rev-parse", "HEAD~4",
                                                             cwd=hist).stdout
     assert (c / "code.py").read_text() == "v3\n"
     assert (c / "p.csv").read_text() == "id;v;w\n1;A;HAND\n2;b;y\n3;c;x\n"
@@ -220,7 +222,8 @@ def test_snapshot_plans_in_any_order_equal_loading_in_date_order(tmp_path, run, 
     code, out, err = run("backfill", "--manifest", "late.csv", "--clone", str(tmp_path / "c"))
     assert code == 0, err
     assert "3 delivered into the clone, 0 already applied" in out
-    assert tables(tmp_path / "c")[1:] == tables(ordered)[1:]      # after the empty create
+    # after the empty create, and without the rebuild record on top
+    assert tables(tmp_path / "c")[1:-1] == tables(ordered)[1:]
     monkeypatch.chdir(tmp_path / "c")
     assert run("check")[0] == 0
     code, out, _ = run("backfill", "--manifest", str(partial / "late.csv"), "--dry")
@@ -249,7 +252,7 @@ def test_merges_keep_their_second_parent(hist, run, tmp_path):
     code, _, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
     assert code == 0, err
     c = tmp_path / "c"
-    assert git("rev-parse", "HEAD^2", cwd=c).stdout.strip() == side
+    assert git("rev-parse", "HEAD~1^2", cwd=c).stdout.strip() == side      # under the record
     assert (c / "side.txt").read_text() == "s\n"
 
 
@@ -273,3 +276,136 @@ def test_standalone_repositories(tmp_path, run, monkeypatch):
     assert run("check")[0] == 0
     assert run("show", "--at", "2024-02-15")[1] == "id;v\n1;b\n"
     shutil.rmtree(c)
+
+
+# ---- rebuild records (section 5c, step 8) ------------------------------------------
+
+def records(repo):
+    return sorted((repo / ".csvh" / "rebuilds").glob("*.json"))
+
+
+def test_a_rebuild_leaves_a_record(hist, run, tmp_path, monkeypatch):
+    old_tip = head(hist)
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
+    plan = export(run) + "2024-02-15;p;ex/x.csv;late\n"
+    p = write_plan(hist, plan)
+    code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
+    assert code == 0, err
+    c = tmp_path / "c"
+    [rec_path] = records(c)
+    assert f"(rebuild record {rec_path.stem})" in out
+    assert rec_path.stem.endswith("-" + old_tip[:10])
+    assert log(c)[-1] == "csvh: rebuild record"
+    added = git("show", "--name-only", "--format=", "HEAD", cwd=c).stdout.split()
+    assert sorted(added) == [f".csvh/rebuilds/{rec_path.stem}.json",
+                             f".csvh/rebuilds/{rec_path.stem}.plan.csv"]
+    assert rec_path.with_suffix(".plan.csv").read_text() == plan          # byte for byte
+
+    rec = json.loads(rec_path.read_text())
+    assert rec["command"] == "history rebuild" and rec["branch"] == "main"
+    assert rec["old_tip"] == old_tip and rec["tip"] == head(c, "HEAD~1")
+    assert rec["plan"] == {"file": "plan.csv",
+                           "sha256": hashlib.sha256(plan.encode()).hexdigest()}
+    [new] = rec["entries"]
+    assert new["source"] == "ex/x.csv" and new["action"] == "new"
+    assert new["sha256"] == hashlib.sha256((hist / "ex/x.csv").read_bytes()).hexdigest()
+    # every old commit from the start on maps to its new one; the new snapshot has no old one
+    old_line = git("rev-list", "--first-parent", old_tip, cwd=hist).stdout.split()
+    new_line = git("rev-list", "--first-parent", "HEAD~1", cwd=c).stdout.split()
+    assert rec["base"] in old_line and rec["base"] in new_line
+    olds = [m["old"] for m in rec["commits"] if m["old"]]
+    news = [m["new"] for m in rec["commits"]]
+    assert olds == old_line[:old_line.index(rec["base"])][::-1]
+    assert news == new_line[:new_line.index(rec["base"])][::-1]
+    assert [m["old"] is None for m in rec["commits"]].count(True) == 1
+    # the old tip stays reachable in the clone, by a local ref
+    assert git("rev-parse", f"refs/csvh/rebuilt/{old_tip[:10]}", cwd=c).stdout.strip() == old_tip
+
+    monkeypatch.chdir(c)
+    assert run("check")[0] == 0
+    out = run("history", "rebuilds")[1].splitlines()
+    assert out[0].startswith(rec["rebuilt_at"] + "  history rebuild  old tip " + old_tip[:10])
+    assert "4 commit(s) rewritten" in out[0] and "ex/x.csv  new" in out[1]
+    [j] = json.loads(run("history", "rebuilds", "--format", "json")[1])
+    assert j["name"] == rec_path.stem and j["commit"] == head(c)
+    assert run("log")[1].count("rebuild record") == 0           # not a commit of the table
+
+
+def test_no_record_for_dry_runs_and_unchanged_plans(hist, run, tmp_path):
+    p = write_plan(hist, export(run))
+    assert run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))[0] == 0
+    assert records(tmp_path / "c") == []
+    assert "no rebuild records" in run("history", "rebuilds")[1]
+
+
+def test_records_accumulate_and_check_follows_them(hist, run, tmp_path, monkeypatch):
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;\n")
+    assert run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c1"))[0] == 0
+    c1 = tmp_path / "c1"
+    monkeypatch.chdir(c1)
+    plan = rows(export(run))
+    text = "date;table;source;label\n" + "".join(
+        f"{e['date']};{e['table']};{e['source']};{e['label']}\n" for e in plan
+        if "x.csv" not in e["label"] and not e["source"].startswith("delivery:2024021"))
+    (c1 / ".csvh/inbox/drop.csv").write_text(text)                   # drop the snapshot again
+    code, _, err = run("history", "rebuild", "--plan", "drop.csv", "--clone",
+                       str(tmp_path / "c2"))
+    assert code == 0, err
+    c2 = tmp_path / "c2"
+    first, second = records(c2)
+    assert json.loads(second.read_text())["command"] == "history rebuild"
+    # the first record's commit was rewritten, and the second record says so
+    rec1_commit = git("log", "-1", "--format=%H", "--", f".csvh/rebuilds/{first.name}",
+                      cwd=c2).stdout.strip()
+    assert any(m["new"] == rec1_commit for m in json.loads(second.read_text())["commits"])
+    monkeypatch.chdir(c2)
+    assert run("check")[0] == 0
+    assert len(run("history", "rebuilds")[1].split("old tip")) == 3
+
+
+def test_check_finds_tampered_and_unrecorded_rewrites(hist, run, tmp_path, monkeypatch):
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;\n")
+    assert run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))[0] == 0
+    c = tmp_path / "c"
+    monkeypatch.chdir(c)
+    record_commit = head(c)
+    # rewrite the commit under the record with plain git: no record says so
+    parent = git("commit-tree", "HEAD~1^{tree}", "-p", "HEAD~2", "-m", "reworded",
+                 cwd=c).stdout.strip()
+    rewritten = git("commit-tree", "HEAD^{tree}", "-p", parent, "-m", "csvh: rebuild record",
+                    cwd=c).stdout.strip()
+    git("reset", "-q", "--hard", rewritten, cwd=c)
+    code, _, err = run("check")
+    assert code == 1 and "its commit was rewritten without a rebuild record" in err
+    # records are never changed afterwards
+    git("reset", "-q", "--hard", record_commit, cwd=c)
+    [plan_copy] = (c / ".csvh/rebuilds").glob("*.plan.csv")
+    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;\n")
+    git("commit", "-qam", "edit the plan copy", cwd=c)
+    code, _, err = run("check")
+    assert code == 1 and "was changed or removed; rebuild records are never changed" in err
+    # a record committed with a plan that doesn't match its hash
+    git("reset", "-q", "--hard", "HEAD~2", cwd=c)
+    git("checkout", "-q", record_commit, "--", ".csvh/rebuilds", cwd=c)
+    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;\n")
+    git("add", ".csvh/rebuilds", cwd=c)
+    git("commit", "-qm", "a record by hand", cwd=c)
+    code, _, err = run("check")
+    assert code == 1 and "doesn't match the recorded hash" in err
+
+
+def test_backfill_into_a_clone_records_its_plan(hist, run, tmp_path, monkeypatch):
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n")
+    (hist / "m.csv").write_text("date;file\n2024-02-15;ex/x.csv\n")
+    code, out, err = run("backfill", "--manifest", "m.csv", "--clone", str(tmp_path / "c"))
+    assert code == 0, err
+    [rec_path] = records(tmp_path / "c")
+    rec = json.loads(rec_path.read_text())
+    assert rec["command"] == "backfill" and rec["plan"]["file"] == "m.csv"
+    plan = rows(rec_path.with_suffix(".plan.csv").read_text())
+    assert plan[-1]["source"] == "ex/x.csv" and plan[-1]["date"] == "2024-02-15T00:00:00Z"
+    assert any(r["source"].startswith("delivery:") for r in plan)    # the exported history
+    monkeypatch.chdir(tmp_path / "c")
+    assert run("check")[0] == 0

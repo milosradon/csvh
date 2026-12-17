@@ -9,6 +9,7 @@ from ..algebra import Schema
 from ..store import canonical_bytes
 from .deliveries import DeliveryRef, verify
 from .errors import EditionError
+from .rebuilds import REBUILDS, check_record, rebuild_records
 from .repo import DELIVERIES, Repo
 
 
@@ -68,6 +69,31 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
                 problems.append(Problem(where, spec.name, msg))
     if not problems:                  # replaying needs valid tables
         problems += check_deliveries(repo, revs)
+    problems += check_rebuilds(repo, revs)
+    return problems
+
+
+def check_rebuilds(repo: Repo, revs: list[str]) -> list[Problem]:
+    """Check every rebuild record added in revs (section 5c, step 8)."""
+    revs = revs or ["HEAD"]
+    tip = gitx.run_text(repo.git, "rev-list", "-1", *revs, "--").strip()
+    if not tip:
+        return []
+    in_range = {e.commit for e in gitx.git_log(repo.git, *revs, first_parent=False)}
+    records = rebuild_records(repo, tip)
+    problems = []
+    changed = gitx.hist_added_paths(repo.git, revs, REBUILDS, first_parent=False,
+                                    diff_filter="MD")
+    for commit, paths in changed.items():
+        for path in paths:
+            problems.append(Problem(commit[:10], ".csvh/rebuilds",
+                                    f"{path} was changed or removed; rebuild records are "
+                                    f"never changed"))
+    for i, rec in enumerate(records):
+        if rec.commit in in_range:
+            for msg in check_record(repo, rec, records[i + 1:]):
+                problems.append(Problem(rec.commit[:10], ".csvh/rebuilds",
+                                        f"rebuild record {rec.name}: {msg}"))
     return problems
 
 

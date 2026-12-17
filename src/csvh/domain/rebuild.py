@@ -50,6 +50,8 @@ class Step:
     action: str                     # NEW, MOVED, REDATED, DROPPED, REPLAYED
     summary: Summary | None = None  # the entry's effect on the table, if it has one
     commit: str = ""                # the new commit ("" for DROPPED)
+    was: str = ""                   # MOVED, REDATED: the delivery's source before
+    sha256: str = ""                # NEW: the snapshot file's hash
 
 
 @dataclass
@@ -58,6 +60,11 @@ class Rebuilt:
     rewritten: int                  # old commits that got a new id
     tip: str                        # the new tip of the first-parent line
     steps: list[Step] = field(default_factory=list)
+    base: str | None = None         # last commit kept unchanged (None: none kept)
+    # (old, new, old was signed) per rewritten commit; old None: inserted, new None: dropped
+    commits: list[tuple[str | None, str | None, bool]] = field(default_factory=list)
+    old_tip: str = ""               # HEAD before the rebuild
+    record: str = ""                # name of the rebuild record, once written
 
 
 @dataclass
@@ -223,7 +230,7 @@ class _Engine:
                 if self.pos[c] in self.removed:
                     self.steps.append(Step(t.spec.name, date, f"delivery:{name}", DROPPED))
         if not changes:
-            return Rebuilt(None, 0, self.head, [])
+            return Rebuilt(None, 0, self.head, [], self.head, old_tip=self.head)
         start = min(changes)
         parent = (self.chain[start].parents[0] if self.chain[start].parents else None) \
             if start < len(self.chain) else self.head
@@ -242,19 +249,28 @@ class _Engine:
                                  for *_, it in lst)]
         rewritten = 0
         new_parent = parent
+        commits: list[tuple[str | None, str | None, bool]] = []
         for i in range(start, len(self.chain) + 1):
             for *_, name, it in sorted(self.inserts.get(i, []), key=lambda x: x[:2]):
                 new_parent = self._insert(self.tables[name], it, new_parent)
+                commits.append((None, new_parent, False))
             if i == len(self.chain):
                 break
             c = self.chain[i].commit
             if i in self.removed:
+                commits.append((c, None, self._signed(c)))
                 continue
             new = self._rewrite(c, new_parent)
-            rewritten += new != c
+            if new != c:
+                rewritten += 1
+                commits.append((c, new, self._signed(c)))
             new_parent = new
         return Rebuilt(self.chain[start].commit if start < len(self.chain) else None,
-                       rewritten, new_parent or self.head, self.steps)
+                       rewritten, new_parent or self.head, self.steps, parent, commits,
+                       old_tip=self.head)
+
+    def _signed(self, commit: str) -> bool:
+        return "gpgsig" in gitx.obj_commit_read(self.git, commit).extra_headers
 
     def _rows(self, spec: TableSpec, blob: str | None) -> Iterator[Row]:
         return read_blob(self.repo, spec.schema, blob, blob[:10]) if blob else iter(())
@@ -307,12 +323,14 @@ class _Engine:
         path = (self.repo.spec_at(spec.name, parent) or spec).path if parent else spec.path
         before = self.cur[spec.name]
         try:
+            was = sha = ""
             if it.commit is None:                      # a new snapshot file
                 data = (self.plan_dir / e.source).read_bytes()
+                sha = hashlib.sha256(data).hexdigest()
                 rows, _ = read_snapshot(spec, data, e.source, e.encoding or self.encoding)
                 blob = self._write(spec, rows)
                 record = delivery_snapshot_record(Provenance(
-                    hashlib.sha256(data).hexdigest(), e.source, Provenance.now(), e.label,
+                    sha, e.source, Provenance.now(), e.label,
                     e.encoding or self.encoding, e.date))
                 name = self._name(spec.name, record)
                 original = gitx.obj_blob_write(self.git, data) if spec.keep_originals else None
@@ -324,6 +342,7 @@ class _Engine:
                 action = NEW
             else:                                      # a moved delivery
                 old_name = e.delivery or ""
+                was = f"delivery:{old_name}"
                 blob, record, keys = self._replay_delivery(spec, it.commit, old_name, e.date)
                 name = self._name(spec.name, record)
                 original = self.repo.objects.object_id(
@@ -342,7 +361,7 @@ class _Engine:
                                     Ident(committer.name, committer.email, date))
         self.cur[spec.name] = blob
         self.steps.append(Step(spec.name, e.date, e.source if action == NEW
-                               else f"delivery:{name}", action, summary, new))
+                               else f"delivery:{name}", action, summary, new, was, sha))
         return new
 
     def _rewrite(self, c: str, parent: str | None) -> str:
@@ -398,7 +417,8 @@ class _Engine:
                 action = REDATED if redate else REPLAYED
                 src = it.entry.source if not redate else f"delivery:{name_now}"
                 self.steps.append(Step(name, it.entry.date, src, action,
-                                       self._summary(spec, before, content)))
+                                       self._summary(spec, before, content),
+                                       was=it.entry.source if redate else ""))
         tree = gitx.obj_tree_edit(self.git, c, {**self.overlay, **changes})
         parents = ((parent,) if parent else ()) + info.parents[1:]
         new = gitx.obj_commit_write(self.git, tree, parents, info.message, author, committer)

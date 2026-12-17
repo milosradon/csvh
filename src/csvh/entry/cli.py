@@ -320,6 +320,30 @@ def cmd_history_rebuild(args) -> int:
     return EXIT_OK
 
 
+def cmd_history_rebuilds(args) -> int:
+    repo = _repo()
+    records = wf.history_rebuilds(repo)
+    with _sink(args, repo, pager=False) as sink:
+        if args.format == "json":
+            json.dump([{"name": r.name, "commit": r.commit, **r.data} for r in records],
+                      sink.stream, indent=2, ensure_ascii=False)
+            sink.line()
+            return EXIT_OK
+        if not records:
+            sink.line("no rebuild records on this branch")
+        for r in records:
+            d = r.data
+            base = (d.get("base") or "none")[:10]
+            sink.line(f"{d.get('rebuilt_at', '?')}  {d.get('command', '?')}  old tip "
+                      f"{d.get('old_tip', '?')[:10]}  base {base}  {r.rewritten} commit(s) "
+                      f"rewritten  ({r.name})")
+            for e in d.get("entries", []):
+                was = f"  (was {e['was']})" if e.get("was") else ""
+                sink.line(f"    {e.get('date', '')}  {e.get('table', '')}  "
+                          f"{e.get('source', '')}  {e.get('action', '')}{was}")
+    return EXIT_OK
+
+
 def _print_rebuilt(r, clone: str | None, dry: bool) -> None:
     for s in r.steps:
         counts = f"  {s.summary}" if s.summary is not None else ""
@@ -331,7 +355,9 @@ def _print_rebuilt(r, clone: str | None, dry: bool) -> None:
         what = "new commits appended at the tip"
     else:
         what = f"rebuilt from {r.start[:10]} on: {r.rewritten} commit(s) rewritten"
-    print(f"{what} (dry run: nothing written)" if dry else f"{what}; the result is in {clone}")
+    record = f" (rebuild record {r.record})" if r.record else ""
+    print(f"{what} (dry run: nothing written)" if dry
+          else f"{what}; the result is in {clone}{record}")
 
 
 def cmd_compare(args) -> int:
@@ -626,6 +652,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry", action="store_true", help="rebuild in a temporary clone, report, "
                                                       "and remove it")
     encoding_option(s, "the default encoding of snapshot files in the plan")
+    s = hsub.add_parser("rebuilds", help="list the rebuild records on the current branch",
+                        description="list the records that rebuilds left in this history: "
+                                    "when, from which old tip, and what changed")
+    s.set_defaults(func=cmd_history_rebuilds)
+    out(s, ("text", "json"), "text")
 
     s = cmd("delivery", None, "work with deliveries")
     dsub = s.add_subparsers(dest="delivery_command", required=True, metavar="SUBCOMMAND")

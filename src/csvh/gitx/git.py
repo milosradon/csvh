@@ -305,6 +305,29 @@ def rev_set_branch(repo: GitRepo, branch: str, commit: str) -> None:
     run(repo, "update-ref", f"refs/heads/{branch}", commit)
 
 
+def rev_set_ref(repo: GitRepo, ref: str, commit: str) -> None:
+    """Point a full ref name (``refs/...``) at a commit."""
+    run(repo, "update-ref", ref, commit)
+
+
+def rev_is_commit(repo: GitRepo, sha: str) -> bool:
+    """Whether the repository holds this commit."""
+    return run(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+
+def rev_is_ancestor(repo: GitRepo, ancestor: str, commit: str) -> bool:
+    """Whether ``ancestor`` is ``commit`` or one of its ancestors."""
+    p = run(repo, "merge-base", "--is-ancestor", ancestor, commit, check=False)
+    if p.returncode > 1:
+        raise GitError(p.stderr.decode(errors="replace").strip() or "git merge-base failed")
+    return p.returncode == 0
+
+
+def rev_first_parents(repo: GitRepo, rev: str) -> list[str]:
+    """The commits on rev's first-parent line, rev first."""
+    return run_text(repo, "rev-list", "--first-parent", rev, "--").split()
+
+
 def rev_head(repo: GitRepo) -> str | None:
     p = run(repo, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
     return p.stdout.decode().strip() or None
@@ -337,15 +360,18 @@ def index_blob_id(repo: GitRepo, path: str) -> str | None:
 # ---- hist_: which commits added which files ---------------------------------
 
 
-def hist_added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = True
-                ) -> dict[str, list[str]]:
+def hist_added_paths(repo: GitRepo, revs: list[str], path: str, first_parent: bool = True,
+                     diff_filter: str = "A") -> dict[str, list[str]]:
     """Files under ``path`` added by each commit of the range: {commit: [paths]}.
+
+    ``diff_filter`` as in ``git log --diff-filter`` selects other changes, e.g.
+    ``MD`` for modified or deleted files.
 
     Merge commits are left out: git would list what the merged branch added
     under the merge, though the merge didn't add it.
     """
-    args = ["log", "--diff-filter=A", "--name-only", "--format=%x00%H", "--no-renames",
-            "--no-merges"]
+    args = ["log", f"--diff-filter={diff_filter}", "--name-only", "--format=%x00%H",
+            "--no-renames", "--no-merges"]
     if first_parent:
         args.append("--first-parent")
     text = run_text(repo, *args, *(revs or ["HEAD"]), "--", path)
