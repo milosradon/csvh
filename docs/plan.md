@@ -49,6 +49,7 @@ Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. 
   deliveries/<table>/<ts>-<hash>-<label>.json      # delivery records (see 5)
   deliveries/<table>/<ts>-<hash>-<label>.keys.csv  # key set, only for partial deliveries
   originals/<table>/...               # only if keep_originals
+  rebuilds/<time>-<old tip>.json      # rebuild records, with the plan used (see 5c)
   data/<table>/<shard>.csv            # only for storage = sharded
   .gitignore                          # lists the four untracked folders below
   conflicts/                          # untracked: pending merge conflicts (see 9)
@@ -223,6 +224,39 @@ date;table;source;label
 6. **Write the clone**: `git clone --local --no-checkout` into DIR, which must not exist yet (objects are hardlinked where possible, else copied). All new objects are written in the clone, so the repository itself doesn't change at all. Then set the current branch to the rebuilt tip there, check it out, and run `csvh install` (a fresh clone has no drivers; without the clean filter its next commit would store an unsorted table). On any failure DIR is removed. `--dry` works in a temporary clone and removes it. In standalone mode the clone is standalone as well (`DIR/.csvh/git`). Other branches and tags in the clone still point at the old commits. A detached HEAD is refused.
 7. **Messages** of kept and moved commits stay as they were, also where the row counts in a generated message no longer match; `log` computes the counts itself. New snapshots get the generated message, and the identity git would use now, dated with the plan date.
 
+8. **Rebuild record.** Every rebuild that writes a clone ends with one more commit, `csvh: rebuild record`, on top of the rebuilt tip. It adds `.csvh/rebuilds/<rebuilt_at>-<old tip, 10 hex>.json` and, next to it, the plan as it was used (`….plan.csv`, byte for byte). The new history therefore says that it was rewritten, from what, and how. The record:
+   ```
+   {
+     "command": "history rebuild",            // or "backfill"
+     "csvh": "<version>",                      // as csvh --version prints it
+     "rebuilt_at": "2026-12-16T14:02:11Z",     // real time, like delivered_at
+     "branch": "main",
+     "old_tip": "<sha>",                       // HEAD of the repository it ran in
+     "base": "<sha>",                          // last commit kept unchanged; null if none
+     "plan": {"file": "plan.csv", "sha256": "…"},
+     "entries": [                              // the report: one per changed entry
+       {"table": "prices", "date": "2026-03-15T00:00:00Z", "source": "2026-03-15.csv",
+        "action": "new", "sha256": "…"},
+       {"table": "prices", "date": "2026-04-28T00:00:00Z",
+        "source": "delivery:20260428T000000Z-de1cd0-erp", "action": "redated",
+        "was": "delivery:20260430T000000Z-de1cd0-erp"}
+     ],
+     "commits": [                              // every rewritten first-parent commit
+       {"old": "<sha>", "new": "<sha>", "signed": true},
+       {"old": "<sha>", "new": null},          // a dropped delivery
+       {"old": null, "new": "<sha>"}           // an inserted snapshot
+     ]
+   }
+   ```
+   - For `backfill --clone`, the plan file is the plan the backfill built and rebuilt: the exported history plus the manifest's new entries, with file sources relative to the manifest.
+   - `commits` maps old ids to new ones, so references to old commits (tickets, other branches, the signatures lost in step 5) can be followed into the new history. `signed` says the old commit carried a signature, which can still be checked on the old commit where it is kept.
+   - The clone also gets the ref `refs/csvh/rebuilt/<old tip, 10 hex>` on the old tip, so the old commits stay reachable there. It is a local ref: `git push` doesn't send it, and the record doesn't depend on it.
+   - The record commit touches no table and no delivery record, so it is an unrelated commit for every table's dates and views; its date is now. A later rebuild of the clone carries it forward like any other unrelated commit, so records accumulate, oldest first.
+   - `--dry` and a failed rebuild write no record. A rebuild that changes nothing writes no clone at all (as before) and therefore no record.
+   - **`check`** verifies each record that a commit adds: `base` is an ancestor of the record commit, the plan file matches its hash, and every `new` commit is on the record commit's first-parent line. If `old_tip` is present in the repository, it also checks that `base` is its ancestor and that every `old` commit is on its first-parent line.
+   - **`csvh history rebuilds [--format text|json]`** lists the records on the current branch: date, command, old tip, base, number of rewritten commits and the changed entries.
+   - `.csvh/rebuilds/` is tracked, like the delivery records. Older csvh ignores the folder and the commit, so this needs no new edition (see 13).
+
 **Failure** aborts the whole rebuild and names the commit, the delivery, the key and the reason, e.g. `cannot rebuild: insert 20240712T000000Z-1c2d3e-erp at a1b2c3d: key B already exists`. With only snapshots added or moved, the replay of snapshots and hand edits rarely fails; strict change-set deliveries and per-cell conflicts in hand edits can. Resolving single rows comes later.
 
 `--dry` runs the whole replay without writing anything, and prints the start point, one line per changed entry (`+a -d ~u`, or `moved`/`dropped`/`new`), the number of rewritten commits, and the failures.
@@ -355,6 +389,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh compare -t T A B` | compare two histories, see below |
 | | `csvh history export [-t T]` | the history as a plan file (see 5c) |
 | | `csvh history rebuild --plan P --clone DIR [--dry]` | build the history a plan describes, in a new clone |
+| | `csvh history rebuilds [--format text\|json]` | the rebuild records on the current branch: when, from which old tip, what changed (see 5c) |
 | | `csvh check [A..B]` | blobs canonical, columns, unique keys, no newlines, delivery records replay correctly |
 | merging | `csvh resolve -t T [--ours\|--theirs]` | apply conflict resolutions, delete the conflict file, `git add` |
 | internal | `csvh filter-clean`, `csvh diff-driver`, `csvh merge-driver` | called by git only |
@@ -442,6 +477,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
    5. `history rebuild --clone`, and `backfill` with entries before the table's last commit on top of it.
    6. Update CLAUDE.md, the README and the plugin's references.
 10. **`create` replaces `add`** (4b): an empty table from `--columns` or `--like`; empty commits don't count for a table's dates, `history export` leaves them out, and `rebuild` places nothing before a table's creation. `add` is removed; the docs, examples and the plugin follow.
+11. **Rebuild records** (5c, step 8): the record and plan file in `.csvh/rebuilds/`, the record commit and the `refs/csvh/rebuilt/` ref in the clone, the checks in `check`, `history rebuilds`; then CLAUDE.md, the README, example 3 and the plugin's `references/history.md`.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
