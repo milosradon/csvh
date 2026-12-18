@@ -497,6 +497,43 @@ def cmd_merge_registry(args) -> int:
     return EXIT_OK
 
 
+def cmd_merge(args) -> int:
+    repo = _repo()
+    r = wf.merge(repo, args.rev, clone=Path(args.clone) if args.clone else None, dry=args.dry,
+                 message=args.message, install_command=install_command())
+    if r.status == "up to date":
+        print(f"already up to date: {args.rev} is contained in this branch")
+        return EXIT_OK
+    if r.side is None:
+        print(f"fast-forward to {args.rev}" + (" (dry run: nothing written)" if args.dry else ""))
+        return EXIT_OK
+    for t in r.side.new_tables:
+        print(f"new table {t.spec.name} ({t.spec.path}) from {args.rev}")
+    for f in r.side.skipped:
+        print(f"{f.entry.date}  {f.entry.table}  {f.entry.source}  already applied")
+    if r.clone:
+        _print_rebuilt(r.rebuilt, args.clone, args.dry)
+    else:
+        for s in r.rebuilt.steps:
+            commit = f"  (commit {s.commit[:10]})" if s.commit and not args.dry else ""
+            print(f"{s.date}  {s.table}  {s.source}  {s.action}  {s.summary}{commit}")
+        n = len(r.rebuilt.steps)
+        print(f"{n} entr{'y' if n == 1 else 'ies'} of {args.rev} replayed at the tip"
+              + (" (dry run: nothing written)" if args.dry else ""))
+    if r.status == "conflicts":
+        where = f" in {args.clone}" if r.clone else ""
+        print(f"automatic merge failed{where}; fix the conflicts in {', '.join(r.unmerged)} "
+              f"and run 'git commit'. To undo everything: 'git merge --abort', then "
+              f"'git reset --keep {r.old_head[:10]}'", file=sys.stderr)
+        return EXIT_ERROR
+    if r.commit:
+        print(f"merged {args.rev} (commit {r.commit[:10]})")
+    elif r.status == "merged":
+        print(f"merged {args.rev}: the replay reproduced its commits, so no merge commit "
+              f"is needed")
+    return EXIT_OK
+
+
 def cmd_resolve(args) -> int:
     side = "ours" if args.ours else "theirs" if args.theirs else None
     for m in wf.resolve(_repo(), args.table, side):
@@ -506,6 +543,10 @@ def cmd_resolve(args) -> int:
 
 def cmd_hook(args) -> int:
     repo = _repo()
+    if args.name == "post-merge":              # the merge is made: warn, never fail
+        for p in wf.post_merge(repo):
+            print(f"csvh: warning: {p}", file=sys.stderr)
+        return EXIT_OK
     if args.name == "pre-commit":
         problems = wf.pre_commit(repo)
     elif args.name == "pre-push":
@@ -710,6 +751,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = cmd("check", cmd_check, "validate committed tables (canonical, keys, fixed properties)")
     s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
+
+    s = cmd("merge", cmd_merge,
+            "merge a branch with deliveries: replay its entries by date, then the merge "
+            "commit (see docs/plan.md, 5d)")
+    s.add_argument("rev", metavar="REV", help="the branch or commit to merge")
+    s.add_argument("--clone", metavar="DIR",
+                   help="needed when an entry of REV lies before its table's last commit "
+                        "here: build the rewritten history in this new folder; this "
+                        "repository doesn't change")
+    s.add_argument("--dry", action="store_true", help="replay everything and show the "
+                                                      "effect; write nothing")
+    s.add_argument("-m", "--message", help="message of the merge commit")
 
     s = cmd("resolve", cmd_resolve,
             "apply the decisions in .csvh/conflicts/<table>.csv after a merge and stage the table")

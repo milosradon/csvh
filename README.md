@@ -13,7 +13,8 @@ not text:
   where it came from.
 
 csvh works inside an ordinary git repository, next to your other files.
-Branches, merges, push and pull are plain git. Tables that don't live in a
+Branches, push and pull are plain git; so are merges, except for branches
+that carry deliveries, which `csvh merge` merges. Tables that don't live in a
 git repository get a standalone repository instead.
 
 ## Install
@@ -65,7 +66,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 
 | Group | Command | Purpose |
 |---|---|---|
-| setup | `csvh install` | once per clone: filter, diff and merge drivers, pre-commit and pre-push hooks |
+| setup | `csvh install` | once per clone: filter, diff and merge drivers, pre-commit, post-merge and pre-push hooks |
 | | `csvh init` | set up csvh: in a git repository prepare `.csvh/` and its inbox; elsewhere create a standalone repository |
 | | `csvh git <args>` | run git on the standalone repository |
 | tables | `csvh create FILE --key COLS --columns C,… \| --like F` | define an empty table; deliveries fill it |
@@ -87,7 +88,8 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | | `csvh history rebuild --plan P --clone DIR` | build the history an edited plan describes in a new clone (insert, move, drop deliveries) |
 | | `csvh history rebuilds` | the rebuild records: when a history was rewritten, from which old tip, what changed |
 | | `csvh check [A..B]` | validate the committed history |
-| merging | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
+| merging | `csvh merge REV [--clone DIR]` | merge a branch with deliveries: its deliveries are replayed by date on this branch, then the merge commit |
+| | `csvh resolve [--ours\|--theirs]` | apply conflict decisions and stage the table |
 
 The delivery commands share `--dry [--summary]` (show the effect, write
 nothing), `--label` (the source, kept in the delivery record), `--date` (the
@@ -104,6 +106,9 @@ looked up in `.csvh/inbox/`.
   - a **diff driver** shows row changes in `git diff`.
   - a **merge driver** merges by key, cell by cell. A real conflict leaves a
     valid table plus a conflict file to fill in, instead of conflict markers.
+    That suits hand edits. A branch with **deliveries** is merged with
+    `csvh merge`, which replays its deliveries on this branch with their
+    dates and checks, so they stay deliveries in every view.
 - **`.csvh/`** at the root of the work tree is tracked. It holds
   `tables.json` (name → path, key, columns) and the delivery records in
   `.csvh/deliveries/<table>/`. Its folders `inbox/`, `out/`, `conflicts/` and

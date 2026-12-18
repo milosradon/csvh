@@ -14,7 +14,7 @@ from ..domain import (ATTRIBUTES, GITIGNORE, INSTALL_KEY, INSTALL_LEVEL, TABLES,
 from .common import Undo, require_committed_and_clean
 
 HOOK_MARKER = "# installed by csvh"
-HOOKS = ("pre-commit", "pre-push")
+HOOKS = ("pre-commit", "post-merge", "pre-push")
 
 
 def install(repo: Repo, command: list[str]) -> list[str]:

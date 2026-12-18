@@ -323,6 +323,14 @@ def rev_is_ancestor(repo: GitRepo, ancestor: str, commit: str) -> bool:
     return p.returncode == 0
 
 
+def rev_merge_base(repo: GitRepo, a: str, b: str) -> str | None:
+    """The best common ancestor of two commits; None if they share no history."""
+    p = run(repo, "merge-base", a, b, check=False)
+    if p.returncode > 1:
+        raise GitError(p.stderr.decode(errors="replace").strip() or "git merge-base failed")
+    return p.stdout.decode().strip() or None
+
+
 def rev_first_parents(repo: GitRepo, rev: str) -> list[str]:
     """The commits on rev's first-parent line, rev first."""
     return run_text(repo, "rev-list", "--first-parent", rev, "--").split()

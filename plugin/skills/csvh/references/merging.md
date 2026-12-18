@@ -5,6 +5,41 @@ standalone repository). The drivers registered by `csvh install` do the
 table-specific work, so make sure the clone has them (no `drivers not
 installed` warning).
 
+## Branches with deliveries: `csvh merge`
+
+When the branch to merge has deliveries that this branch doesn't have, merge
+it with csvh, not git:
+
+```
+$ csvh merge supplier-y
+2026-05-06T15:00:00Z  prices  delivery:20260506T150000Z-1c2d3e-supplier-y  merged  +2 -0 ~1  (commit 4f1a2b3c4d)
+1 entry of supplier-y replayed at the tip
+merged supplier-y (commit 9e8d7c6b5a)
+```
+
+- The branch's deliveries are applied again on this branch, by date, with
+  their command and strict checks (an `insert` of a key that exists here
+  fails). Its hand edits are merged cell by cell. Each becomes its own
+  commit, so `log`, `trace`, `timeline` and `show --at` see them as
+  deliveries with their own dates.
+- Then git merges everything else (code, docs) in a merge commit that has
+  the branch as second parent. If other files conflict, the merge stays in
+  progress: fix them and `git commit`.
+- Deliveries this branch already has (merged before in the other direction)
+  are skipped: `already applied`.
+- An entry dated before the table's last commit here rewrites history:
+  `csvh merge BRANCH --clone DIR` builds the result in a new clone, like
+  `backfill`. Without `--clone` it stops and says so.
+- A failure (a strict check, a cell changed by hand on both sides) stops
+  before anything changes, naming the delivery, key and reason. Fix the data
+  on one branch first.
+- `--dry` shows what would happen.
+
+A plain `git merge` of such a branch would leave its deliveries off the
+first-parent line. The post-merge hook warns right away, `csvh check`
+reports it and the pre-push hook refuses it. Undo with
+`git reset --keep HEAD^`, then `csvh merge BRANCH`.
+
 ## Merging by key
 
 The merge driver first tries git's line merge. If that fails, it merges by

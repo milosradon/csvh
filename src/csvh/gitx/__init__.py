@@ -14,7 +14,7 @@ from .git import (ZERO, CommitInfo, GitHunk, GitRepo, Ident, LogEntry, ObjectRea
                   obj_commit_write, obj_ident, obj_tree_edit, repo_busy, repo_clone_local,
                   repo_git_dir, repo_ignores, repo_path, repo_toplevel, rev_branch,
                   rev_date_epoch, rev_first_parents, rev_head, rev_is_ancestor, rev_is_commit,
-                  rev_resolve, rev_set_branch, rev_set_ref, run, run_attached,
+                  rev_merge_base, rev_resolve, rev_set_branch, rev_set_ref, run, run_attached,
                   run_text, tree_paths)
 
 __all__ = ["ZERO", "CommitInfo", "GitError", "GitHunk", "GitRepo", "Ident", "LogEntry",
@@ -25,5 +25,5 @@ __all__ = ["ZERO", "CommitInfo", "GitError", "GitHunk", "GitRepo", "Ident", "Log
            "obj_commit_read", "obj_commit_write", "obj_ident", "obj_tree_edit", "repo_busy",
            "repo_clone_local", "repo_git_dir", "repo_ignores", "repo_path", "repo_toplevel",
            "rev_branch", "rev_date_epoch", "rev_first_parents", "rev_head", "rev_is_ancestor",
-           "rev_is_commit", "rev_resolve", "rev_set_branch", "rev_set_ref", "run",
+           "rev_is_commit", "rev_merge_base", "rev_resolve", "rev_set_branch", "rev_set_ref", "run",
            "run_attached", "run_text", "tree_paths"]

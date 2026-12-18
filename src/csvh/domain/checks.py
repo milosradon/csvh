@@ -9,6 +9,7 @@ from ..algebra import Schema
 from ..store import canonical_bytes
 from .deliveries import DeliveryRef, verify
 from .errors import EditionError
+from .merge import merge_missing
 from .rebuilds import REBUILDS, check_record, rebuild_records
 from .repo import DELIVERIES, Repo
 
@@ -70,7 +71,45 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
     if not problems:                  # replaying needs valid tables
         problems += check_deliveries(repo, revs)
     problems += check_rebuilds(repo, revs)
+    problems += check_merges(repo, revs)
     return problems
+
+
+MERGE_HINT = "merge branches with deliveries with 'csvh merge' (see docs/plan.md, 5d)"
+
+
+def check_merges(repo: Repo, revs: list[str]) -> list[Problem]:
+    """Merge commits in revs that leave deliveries off the first-parent line (section 5d)."""
+    problems = []
+    for e in gitx.git_log(repo.git, *(revs or ["HEAD"]), first_parent=False):
+        for other in e.parents[1:]:
+            for table, name, commit in merge_missing(repo, e.parents[0], other):
+                problems.append(Problem(e.commit[:10], table,
+                                        f"merge brings delivery {name} ({commit[:10]}), which "
+                                        f"is not on the first-parent line; {MERGE_HINT}"))
+    return problems
+
+
+def merge_in_progress_problems(repo: Repo) -> list[Problem]:
+    """The guard of the pre-commit and pre-merge-commit hooks: a plain git merge that
+    would leave the merged branch's deliveries off the first-parent line."""
+    try:
+        other = gitx.rev_resolve(repo.git, "MERGE_HEAD")
+    except gitx.GitError:
+        return []
+    head = gitx.rev_head(repo.git)
+    if head is None:
+        return []
+    missing = merge_missing(repo, head, other)
+    if not missing:
+        return []
+    tables = sorted({t for t, _, _ in missing})
+    return [Problem("staged", t, f"the merged branch has {sum(1 for m in missing if m[0] == t)} "
+                    f"deliveries that are not on this branch (e.g. "
+                    f"{next(n for tt, n, _ in missing if tt == t)}); a plain git merge would "
+                    f"leave them off the first-parent line. Run 'git merge --abort', then "
+                    f"'csvh merge <branch>'")
+            for t in tables]
 
 
 def check_rebuilds(repo: Repo, revs: list[str]) -> list[Problem]:
@@ -125,6 +164,7 @@ def check_staged(repo: Repo) -> list[Problem]:
         for name in reg.tables.keys() & old.tables.keys():
             for msg in old.tables[name].constant_changes(reg.tables[name]):
                 problems.append(Problem("staged", name, msg, constant=True))
+    problems += merge_in_progress_problems(repo)
     for spec in reg.tables.values():
         if repo.has_conflicts(spec):
             problems.append(Problem("staged", spec.name,

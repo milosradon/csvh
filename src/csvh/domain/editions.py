@@ -16,7 +16,7 @@ from .errors import EditionError
 EDITION = 1                        # created by ``add``, and the target of ``upgrade``
 READS = range(1, EDITION + 1)      # editions whose commits csvh can read
 WRITES = range(max(1, EDITION - 1), EDITION + 1)   # this one and the previous one
-INSTALL_LEVEL = 1                  # bump when driver command lines or hooks change
+INSTALL_LEVEL = 2                  # bump when driver command lines or hooks change
 
 
 def _span(r: range) -> str:

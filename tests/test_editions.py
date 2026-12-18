@@ -173,7 +173,8 @@ def test_branches_adding_tables_merge_cleanly(repo, run):
     make_table(run, "b.csv", "id", "id;x\n1;b\n")
     git("checkout", "-q", "main", cwd=repo)
     make_table(run, "c.csv", "id", "id;x\n1;c\n")
-    git("merge", "-q", "--no-edit", "feature", cwd=repo)
+    code, _, err = run("merge", "feature")      # feature has deliveries (docs/plan.md, 5d)
+    assert code == 0, err
     code, out, _ = run("tables", "--format", "json")
     assert sorted(json.loads(out)["tables"]) == ["b", "c", "people"]
     assert run("check")[1] == "ok\n"

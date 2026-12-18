@@ -168,7 +168,15 @@ Output formats and how to read them: [references/history.md](references/history.
 
 ## Branches, merges, conflicts
 
-Use plain git. The csvh merge driver merges by key, cell by cell, so changes
+**A branch with deliveries is merged with `csvh merge BRANCH`**, never with
+plain `git merge`. It replays the branch's deliveries (with their dates and
+strict checks) and hand edits on the current branch, then makes the merge
+commit. If one of them is dated before the table's last commit here, it
+needs `--clone DIR` (the result is built in a new clone). A plain git merge
+of such a branch is reported by the hooks and `csvh check`; undo it with
+`git reset --keep HEAD^` and use `csvh merge`.
+
+For branches with hand edits only, use plain git. The csvh merge driver merges by key, cell by cell, so changes
 to different cells of the same row combine cleanly. When both sides change
 the same cell, git reports a conflict, the table stays a valid csv, and the
 decisions go into `.csvh/conflicts/<table>.csv`:

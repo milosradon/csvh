@@ -13,6 +13,10 @@ Per table of the plan:
   before the table's next kept commit, or at the tip.
 From the first change on, every commit is rewritten; its table content is
 replayed (``algebra.replay``) and the delivery records follow.
+
+``csvh merge`` (section 5d) adds *foreign* entries: deliveries and hand edits
+of another branch. They are placed like new entries and replayed from their
+own commits.
 """
 
 from __future__ import annotations
@@ -37,7 +41,20 @@ from .plan import plan_history
 from .registry import TableSpec
 from .repo import ORIGINALS, Repo
 
-NEW, MOVED, REDATED, DROPPED, REPLAYED = "new", "moved", "redated", "dropped", "replayed"
+NEW, MOVED, REDATED, DROPPED, REPLAYED, MERGED = ("new", "moved", "redated", "dropped",
+                                                 "replayed", "merged")
+
+
+@dataclass(frozen=True)
+class Foreign:
+    """An entry from a commit outside the first-parent line (``csvh merge``).
+
+    ``entry.source`` is ``delivery:<id>`` or ``commit:<sha>``; ``commit`` is
+    the commit that made it, on the other branch.
+    """
+
+    entry: PlanEntry
+    commit: str
 
 
 @dataclass
@@ -47,7 +64,7 @@ class Step:
     table: str
     date: str
     source: str
-    action: str                     # NEW, MOVED, REDATED, DROPPED, REPLAYED
+    action: str                     # NEW, MOVED, REDATED, DROPPED, REPLAYED, MERGED
     summary: Summary | None = None  # the entry's effect on the table, if it has one
     commit: str = ""                # the new commit ("" for DROPPED)
     was: str = ""                   # MOVED, REDATED: the delivery's source before
@@ -75,6 +92,7 @@ class _Item:
     commit: str | None              # its existing commit, None for a new file
     is_delivery: bool
     keep: bool = False
+    foreign: bool = False           # from another branch (csvh merge)
 
 
 @dataclass
@@ -95,14 +113,14 @@ def _git_date(date: str) -> str:
 
 class _Engine:
     def __init__(self, repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
-                 encoding: str):
+                 encoding: str, foreign: list[Foreign] = (), head: str | None = None):
         self.repo, self.git = repo, repo.git
         self.plan_dir, self.source, self.encoding = plan_dir, source, encoding
-        head = gitx.rev_head(self.git)
+        head = head or gitx.rev_head(self.git)
         if head is None:
             raise DomainError("the repository has no commits")
         self.head = head
-        self.chain: list[LogEntry] = gitx.git_log(self.git, "HEAD")
+        self.chain: list[LogEntry] = gitx.git_log(self.git, head)
         self.pos = {e.commit: i for i, e in enumerate(self.chain)}
         self.tables: dict[str, _Table] = {}
         self.inserts: dict[int, list[tuple[datetime, int, str, _Item]]] = {}
@@ -111,22 +129,28 @@ class _Engine:
         self.names: dict[str, set[str]] = {}          # record names in use, per table
         self.steps: list[Step] = []
         self.cur: dict[str, str | None] = {}
-        reg = repo.registry_at("HEAD")       # a fresh clone has no working tree yet
+        reg = repo.registry_at(head)         # a fresh clone has no working tree yet
         groups: dict[str, list[PlanEntry]] = {}
         for e in entries:
             groups.setdefault(e.table, []).append(e)
+        others: dict[str, list[Foreign]] = {}
+        for f in foreign:
+            others.setdefault(f.entry.table, []).append(f)
+            groups.setdefault(f.entry.table, [])
         for name, group in groups.items():
             try:
                 spec = reg.select(name)
             except DomainError as err:
-                raise DomainError(f"{_where(group[0], source)}: {err}") from None
-            self._plan_table(spec, group)
+                where = _where(group[0], source) if group else source
+                raise DomainError(f"{where}: {err}") from None
+            self._plan_table(spec, group, others.get(name, []))
 
     # ---- checking and placing ------------------------------------------------------
 
-    def _plan_table(self, spec: TableSpec, group: list[PlanEntry]) -> None:
-        states = table_history(self.repo, spec.name, ["HEAD"])
-        old = plan_history(self.repo, spec, states=states)
+    def _plan_table(self, spec: TableSpec, group: list[PlanEntry],
+                    foreign: list[Foreign] = ()) -> None:
+        states = table_history(self.repo, spec.name, [self.head])
+        old = plan_history(self.repo, spec, self.head, states=states)
         by_source = {e.source: (e, c) for e, c in old}
         commits = {c: (e, c) for e, c in old if e.commit is not None}
         used: dict[str, int] = {}
@@ -165,12 +189,19 @@ class _Engine:
             if e.commit is not None and c not in used:
                 raise DomainError(f"{self.source}: {e.source} ({e.date}) is missing; commits "
                                   f"that aren't deliveries can't be dropped")
+        for f in foreign:                  # after this branch's own: they go first on a tie
+            if date_utc(f.entry.date) > now:
+                raise DomainError(f"{f.entry.source} ({f.commit[:10]}): {f.entry.date} lies "
+                                  f"in the future")
+            items.append(_Item(f.entry, f.commit, f.entry.delivery is not None, foreign=True))
 
         order = {id(it): k for k, it in enumerate(items)}
         seq = sorted(items, key=lambda it: (date_utc(it.entry.date), order[id(it)]))
         try:
-            keep = plan_keep([self.pos[it.commit] if it.commit else None for it in seq],
-                             [it.commit is not None and not it.is_delivery for it in seq])
+            keep = plan_keep([self.pos[it.commit] if it.commit and not it.foreign else None
+                              for it in seq],
+                             [it.commit is not None and not it.is_delivery and not it.foreign
+                              for it in seq])
         except ValueError:
             raise DomainError(f"{self.source}: the plan reorders commits of table {spec.name} "
                               f"that aren't deliveries") from None
@@ -204,7 +235,7 @@ class _Engine:
         for c in table.redated:
             table.gone.append((c, old_names[c], old_dates[c]))
         self.tables[spec.name] = table
-        names = {Path(p).name[:-5] for p in gitx.tree_paths(self.git, "HEAD",
+        names = {Path(p).name[:-5] for p in gitx.tree_paths(self.git, self.head,
                                                             record_dir(spec.name))
                  if p.endswith(".json")}
         self.names[spec.name] = names - {n for _, n, _ in table.gone}
@@ -340,6 +371,26 @@ class _Engine:
                 author = gitx.obj_ident(self.git, "AUTHOR")
                 committer = gitx.obj_ident(self.git, "COMMITTER")
                 action = NEW
+            elif it.foreign and not it.is_delivery:   # another branch's hand edit or merge
+                blob = self._replay_foreign_edit(spec, it.commit, before)
+                name = ""
+                summary = self._summary(spec, before, blob)
+                info = gitx.obj_commit_read(self.git, it.commit)
+                message, author, committer = info.message, info.author, info.committer
+                action = MERGED
+            elif it.foreign:                           # another branch's delivery
+                name = e.delivery or ""
+                if name in self.names[spec.name]:
+                    raise DomainError(f"a delivery named {name} exists already")
+                self.names[spec.name].add(name)
+                blob, record, keys = self._replay_delivery(spec, it.commit, name, None)
+                original = self.repo.objects.object_id(
+                    f"{it.commit}:{ORIGINALS}/{spec.name}/{name}.csv")
+                self._record_files(spec, name, record, keys, original)
+                summary = self._summary(spec, before, blob)
+                info = gitx.obj_commit_read(self.git, it.commit)
+                message, author, committer = info.message, info.author, info.committer
+                action = MERGED
             else:                                      # a moved delivery
                 old_name = e.delivery or ""
                 was = f"delivery:{old_name}"
@@ -353,6 +404,11 @@ class _Engine:
                 message, author, committer = info.message, info.author, info.committer
                 action = MOVED
         except (CsvhError, OSError) as err:
+            if it.foreign:
+                subject = (gitx.obj_commit_read(self.git, it.commit).message
+                           .decode(errors="replace").splitlines() or [""])[0]
+                raise DomainError(f"cannot merge: {e.source} at {it.commit[:10]} ({subject}): "
+                                  f"{err}") from None
             raise DomainError(f"cannot rebuild: {_where(e, self.source)}: {err}") from None
         date = _git_date(e.date)
         tree = gitx.obj_tree_edit(self.git, parent, {**self.overlay, path: blob})
@@ -360,9 +416,20 @@ class _Engine:
                                     Ident(author.name, author.email, date),
                                     Ident(committer.name, committer.email, date))
         self.cur[spec.name] = blob
-        self.steps.append(Step(spec.name, e.date, e.source if action == NEW
-                               else f"delivery:{name}", action, summary, new, was, sha))
+        src = e.source if action == NEW or not name else f"delivery:{name}"
+        self.steps.append(Step(spec.name, e.date, src, action, summary, new, was, sha))
         return new
+
+    def _replay_foreign_edit(self, spec: TableSpec, commit: str, before: str | None) -> str:
+        """Another branch's change that isn't a delivery, merged per cell onto ``before``."""
+        info = gitx.obj_commit_read(self.git, commit)
+        old_parent = info.parents[0] if info.parents else None
+        blob_c = self.repo.content_id(spec.name, commit)
+        if blob_c is None:
+            raise ReplayError("the commit removes the table; that can't be merged yet")
+        blob_p = self.repo.content_id(spec.name, old_parent) if old_parent else None
+        return self._write(spec, replay_edit(spec.schema, self._rows(spec, blob_p),
+                                             self._rows(spec, before), self._rows(spec, blob_c)))
 
     def _rewrite(self, c: str, parent: str | None) -> str:
         info = gitx.obj_commit_read(self.git, c)
@@ -429,11 +496,14 @@ class _Engine:
 
 
 def rebuild_history(repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
-                    encoding: str = UTF8) -> Rebuilt:
+                    encoding: str = UTF8, foreign: list[Foreign] = (), head: str | None = None
+                    ) -> Rebuilt:
     """Write the history a plan describes into the repository's objects; move no ref.
 
     ``plan_dir`` is where file sources are relative to; ``encoding`` is their
     default encoding. Raises DomainError for an invalid plan or a commit that
     can't be replayed; nothing then points to the objects written so far.
+    ``foreign``: entries of another branch to merge in (section 5d). ``head``:
+    the commit to build on, if not HEAD.
     """
-    return _Engine(repo, entries, plan_dir, source, encoding).run()
+    return _Engine(repo, entries, plan_dir, source, encoding, foreign, head).run()

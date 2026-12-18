@@ -25,6 +25,7 @@ The full design is in docs/plan.md; follow it.
 * The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), delivery records, and shards of large tables. Its untracked folders (listed in .csvh/.gitignore): conflicts/, inbox/ (incoming delivery files), out/ (files written by -o), and git/ (standalone only). Views print to stdout; csvh never writes files the user would have to keep out of git.
 * Several tables per repository. `csvh create` defines a table and commits it empty; all rows arrive by deliveries, the first one included. A table's name, key columns, column set and storage mode (file or sharded) are fixed at creation; changing them is an error for now. `history rebuild` (docs/plan.md, 5c) is the first step of a history rewrite that could change them later. Cell values must not contain newlines.
 * Dates: `--date` dates a delivery's commit, which all views use. A table's dates must increase along its own commits; unrelated commits and empty commits (no rows before and after, no delivery record, e.g. `create`) don't count, and `show --at` looks only at the table's commits. Inserting into the past rewrites history, so it is only done into a new clone (`history rebuild --clone`, `backfill --clone`); the repository it runs in never changes. The rebuild replays the later commits: snapshots are their own rows, deliveries are applied again with their strict checks (records recomputed), hand edits and merges carry over only the cells they changed. Each rebuild ends with a rebuild record commit (.csvh/rebuilds/: old tip, base, old→new commit map, the plan used); `check` reports records that were changed and commits rewritten without one.
+* Merging branches with deliveries: `csvh merge REV` replays REV's deliveries (strictly) and hand edits (per cell) by date on the current branch's first-parent line, then makes the merge commit for everything else (docs/plan.md, 5d). Entries before a table's last commit need `--clone`, like `backfill`. A plain `git merge` that leaves deliveries off the first-parent line is reported by the post-merge hook and `check`, and refused by pre-push.
 * Canonical form: columns sorted by name, rows sorted by key. Diffs come from git's line diff of the canonical blobs, which csvh pairs into row changes.
 * Architecture: one package `csvh` with one subpackage per layer (csvio, algebra, gitx, store, domain, workflows, entry). Imports only go downward; tests/test_layers.py enforces this.
 
@@ -42,7 +43,7 @@ Each row operation is a delivery: it reads a change set from a csv file (`--file
 
 # Further features
 
-* Branching
+* Branching, and merging branches with deliveries (`csvh merge`)
 * Diffing two commits
 * Comparing two histories
 * Several tables per repository
