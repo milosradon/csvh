@@ -89,6 +89,15 @@ printf 'sku;price\nA-100;0.16\n' | csvh update --file - --label supplier-x
 - `snapshot`: the file must have exactly the table's columns. It replaces
   the table: rows missing from the file are deleted. Always dry-run it; the
   file itself doesn't say what it changes.
+- `snapshot --from REV` (instead of `--file`): the table's state at another
+  branch, tag or commit becomes the snapshot, dated now (or `--date`). Use it
+  to adopt the result of a branch without its history, e.g. an experiment
+  whose outcome replaces the table. The record keeps the commit (`"from"`),
+  the label defaults to REV, and the commit message ends with a
+  `Snapshot-From: <commit> (REV)` trailer; `csvh log` shows
+  `from REV@<commit>`. The commit has one parent, so git doesn't regard REV
+  as merged. To bring REV's deliveries over as deliveries, use `csvh merge`
+  instead.
 
 Errors (nothing is written):
 

@@ -124,6 +124,13 @@ The row commands reject a file with an `_op` column; mixed operations belong in 
 
 **Snapshot delivery.** The file becomes the new table: rows that aren't in it are deleted, and the others are inserted or updated. It must have exactly the table's column set (columns are fixed, and with a missing column it would be unclear whether to keep or clear its values), unique keys, and no `_op` column. Full extracts from a source are delivered this way, so that rows the source dropped are removed.
 
+**Snapshot of another state: `csvh snapshot -t T --from REV`.** The table's state at REV (another branch, a tag, a fetched copy) becomes a snapshot delivery on the current branch, dated now unless `--date` is given. It takes REV's end state only, not its history: the commit has one parent, and REV's deliveries don't come along, which is the difference from `csvh merge` (5d). A second parent would make git, and a later merge, regard REV as merged.
+- The table must exist at REV with the same constants (key, columns); its path may differ. The delivered bytes are REV's canonical blob, so the record's hash is that blob's sha256.
+- Provenance: the file name is `<REV>:<path>`, the label defaults to REV, and the record gets the optional field `"from": "<commit id>"`. Older csvh ignores the field, like `as_of`, so it needs no new edition (see 13).
+- The commit message is `snapshot <table> from <REV>: <summary>` (or `-m`), followed by the git trailer `Snapshot-From: <commit id> (<REV>)`, so `git log` shows the provenance too (`git log --format='%h %(trailers:key=Snapshot-From)'`). The graph doesn't.
+- `log` shows it as `delivery <id>, from <REV>@<commit>`, from the record. `check` verifies the record: if the `from` commit is in the repository, the table's blob there must have the recorded hash.
+- `--file` and `--from` exclude each other; `--encoding` doesn't apply.
+
 **Rules for every delivery.**
 - **Exactly one commit.** It contains the table change and the delivery record and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every delivered change set can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
 - **A clean table is required:** the working file has to equal HEAD. Otherwise a hand edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Commit or discard hand edits first.
@@ -438,6 +445,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | deliveries | `csvh apply -t T --file F [--dry [--summary]] [-m] [--encoding ENC] [--date DATE]` | change set with `_op` per row; one commit |
 | | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | change set with one fixed operation; `append` is an alias of `insert` |
 | | `csvh snapshot -t T --file F [same options]` | replace the whole table |
+| | `csvh snapshot -t T --from REV [--date DATE] [--label L] [--dry] [-m]` | replace the whole table with its state at REV, recording where it came from (see 5) |
 | | `csvh backfill --manifest M [-t T] [--clone DIR] [--dry]` | add dated snapshots; in place after the table's last commit, else into a new clone (see 5c) |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
 | | `csvh stage -t T` | sharded only: the replacement for `git add` |
@@ -547,6 +555,7 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
     3. New tables on the other branch.
     4. `--clone` for entries before a table's last commit, with the rebuild record.
     5. CLAUDE.md, the README and the plugin's references.
+13. **`snapshot --from REV`** (5): the `from` field in provenance, the trailer, `log`, the check in `check`; then the README and the plugin.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.

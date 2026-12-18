@@ -113,6 +113,7 @@ csvh upsert --file week10.csv --label supplier-x -m "Supplier X, week 10"
 | `delete` | key columns (others ignored) | key exists | — |
 | `apply` | key + columns + `_op` column | per `_op` (`insert`, `update`, `upsert`, `delete`) | as above |
 | `snapshot` | exactly the table's columns | none; rows not in the file are deleted | not allowed |
+| `snapshot --from REV` | the table's state at REV (no file) | none; as `snapshot` | — |
 
 If any row fails its precondition, nothing is written. The row commands
 reject a file with an `_op` column; use `apply` for mixed operations.

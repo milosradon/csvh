@@ -37,6 +37,7 @@ class Provenance:
     label: str = ""
     encoding: str = "utf-8"   # of the original bytes; the record leaves out utf-8
     as_of: str = ""           # UTC, the date the data is from (--date); "" if not given
+    from_commit: str = ""     # snapshot --from: the commit whose table state was delivered
 
     @staticmethod
     def now() -> str:
@@ -70,6 +71,8 @@ class DeliveryRecord:
             d["provenance"]["encoding"] = self.provenance.encoding
         if self.provenance.as_of:
             d["provenance"]["as_of"] = self.provenance.as_of
+        if self.provenance.from_commit:
+            d["provenance"]["from"] = self.provenance.from_commit
         if not self.is_snapshot:
             d.update(columns=list(self.columns), op=self.op, keys=self.keys,
                      had_op_column=self.had_op_column)
@@ -79,7 +82,7 @@ class DeliveryRecord:
     def from_json(cls, d: dict) -> "DeliveryRecord":
         p = d["provenance"]
         prov = Provenance(p["sha256"], p["filename"], p["delivered_at"], p.get("label", ""),
-                          p.get("encoding", "utf-8"), p.get("as_of", ""))
+                          p.get("encoding", "utf-8"), p.get("as_of", ""), p.get("from", ""))
         if d["command"] == SNAPSHOT:
             return cls(SNAPSHOT, prov)
         return cls(d["command"], prov, tuple(d["columns"]), d.get("op"), d["keys"],

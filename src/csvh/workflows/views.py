@@ -11,7 +11,8 @@ from .. import CsvhError, gitx
 from ..algebra import (PLAN_COLUMNS, Key, Row, RowChange, Summary, history_timeline, history_trace,
                        history_versions, rows_diff_summarize)
 from ..csvio import UTF8, decode, parse_line, read_csv
-from ..domain import (WORKING, Comparison, DomainError, Repo, TableSpec, TableState, compare,
+from ..domain import (DELIVERIES, WORKING, Comparison, DeliveryRef, DomainError, Repo,
+                      TableSpec, TableState, compare, load_record,
                       RebuildRecord, diff, diff_blobs, empty_id, export_plan,
                       rebuild_records, read_blob, state_at, steps, table_history)
 
@@ -76,6 +77,7 @@ class LogItem:
     changes: list[RowChange] | None
     error: str = ""
     kind: str = "edit"          # delivery, create or edit (TableState.kind)
+    source: tuple[str, str] | None = None   # snapshot --from: (rev as given, commit)
 
 
 def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False
@@ -92,8 +94,22 @@ def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = Fals
                                  s.kind(empty)))
             continue
         items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None,
-                             kind=s.kind(empty)))
+                             kind=s.kind(empty), source=_source(repo, spec, s)))
     return spec, list(reversed(items))
+
+
+def _source(repo: Repo, spec: TableSpec, s: TableState) -> tuple[str, str] | None:
+    """Where a ``snapshot --from`` delivery took the table from, per its record."""
+    if not s.delivery:
+        return None
+    try:
+        record, _ = load_record(repo, DeliveryRef(spec.name, s.delivery,
+                                                  f"{DELIVERIES}/{spec.name}/{s.delivery}.json",
+                                                  s.commit))
+    except CsvhError:
+        return None
+    p = record.provenance
+    return (p.filename.rsplit(":", 1)[0], p.from_commit) if p.from_commit else None
 
 
 def diff_view(repo: Repo, name: str | None, revs: list[str]) -> tuple[TableSpec, list[RowChange]]:

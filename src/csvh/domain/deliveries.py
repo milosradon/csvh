@@ -71,15 +71,33 @@ def read_snapshot(spec: TableSpec, data: bytes, filename: str, encoding: str = U
                          source=filename), warnings
 
 
+def snapshot_source(repo: Repo, spec: TableSpec, rev: str) -> tuple[bytes, str, str]:
+    """``snapshot --from REV``: (the table's canonical bytes at rev, file name, commit id)."""
+    commit = gitx.rev_resolve(repo.git, rev)
+    other = repo.spec_at(spec.name, commit)
+    if other is None:
+        raise DomainError(f"table {spec.name} doesn't exist at {rev}")
+    changes = spec.constant_changes(other)
+    if changes:
+        raise DomainError(f"table {spec.name} is defined differently at {rev}: "
+                          f"{'; '.join(changes)}")
+    blob = repo.content_id(spec.name, commit)
+    data = repo.objects.blob(blob) if blob else None
+    if data is None:
+        raise DomainError(f"table {spec.name} has no file at {rev} ({other.path})")
+    return data, f"{rev}:{other.path}", commit
+
+
 def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
             label: str = "", collect_changes: bool = False, write_to: Path | None = None,
-            encoding: str = UTF8, as_of: str = "") -> Prepared:
+            encoding: str = UTF8, as_of: str = "", from_commit: str = "") -> Prepared:
     """Apply a delivered file to the table's HEAD state.
 
     The new state is streamed into ``write_to`` (if given); nothing in the
     repository changes. Errors in the delivered file are raised here.
     ``encoding`` is the delivered file's; the table is always UTF-8. ``as_of``
-    (UTC ISO 8601) is the date the data is from, if given.
+    (UTC ISO 8601) is the date the data is from, if given. ``from_commit``:
+    the commit a ``snapshot --from`` took the table from.
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
@@ -92,7 +110,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     encoding = normalize_encoding(encoding)
     header, rows, warnings = _decode(data, filename, encoding)
     prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label,
-                      encoding, as_of)
+                      encoding, as_of, from_commit)
 
     changes: list[RowChange] = []
     summary = Summary()
@@ -216,6 +234,13 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
             orig = repo.objects.blob(f"{ref.commit}:{ORIGINALS}/{ref.table}/{ref.name}.csv")
             if orig is not None and hashlib.sha256(orig).hexdigest() != record.provenance.sha256:
                 return "the stored original doesn't match the recorded hash"
+        source = record.provenance.from_commit
+        if source and gitx.rev_is_commit(repo.git, source):
+            blob = repo.content_id(ref.table, source)
+            data = repo.objects.blob(blob) if blob else None
+            if data is None or hashlib.sha256(data).hexdigest() != record.provenance.sha256:
+                return (f"the table at {source[:10]}, which it was taken from, doesn't match "
+                        f"the recorded hash")
     except CsvhError as e:
         return str(e)
     return None

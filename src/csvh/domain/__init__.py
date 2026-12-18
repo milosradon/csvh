@@ -4,7 +4,7 @@ from .backfill import ManifestEntry, applied_deliveries, read_manifest
 from .checks import Problem, blob_problem, check_commits, check_merges, check_staged
 from .deliveries import (COMMANDS, OP_COLUMN, ROW_COMMANDS, DeliveryRef, Prepared,
                          delivered, find_delivery, load_record, prepare, read_snapshot,
-                         record_files, verify)
+                         record_files, snapshot_source, verify)
 from .compare import Comparison, State, compare, content_states
 from .drivers import MergeResult, clean, diff_files, merge_files, write_conflicts
 from .editions import EDITION, INSTALL_LEVEL, READS, WRITES, describe as describe_editions, require_install_level
@@ -25,7 +25,7 @@ __all__ = [
     "ATTRIBUTES", "COMMANDS", "CSVH", "DELIVERIES", "GITIGNORE", "OP_COLUMN", "ORIGINALS",
     "ROW_COMMANDS", "TABLES", "WORKING", "DeliveryRef", "Prepared",
     "deliveries_by_commit", "delivered", "find_delivery", "load_record", "prepare",
-    "record_files", "verify", "read_snapshot",
+    "record_files", "snapshot_source", "verify", "read_snapshot",
     "ManifestEntry", "applied_deliveries", "read_manifest", "export_plan", "plan_history", "read_plan",
     "MergeSide", "NewTable", "merge_missing", "merge_side", "replay_create", "Foreign",
     "Rebuilt", "RebuildStep", "rebuild_history", "REBUILDS", "RebuildRecord", "rebuild_records", "record_rebuild",

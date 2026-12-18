@@ -131,7 +131,11 @@ DELIVERY_HELP = {
 def cmd_deliver(args) -> int:
     repo = _repo()
     command = "insert" if args.command == "append" else args.command
-    if args.file == "-":
+    if getattr(args, "from_rev", None) is not None:
+        data, filename, inbox = b"", "", None
+    elif args.file is None:
+        raise CsvhError("give --file" + (" or --from" if command == "snapshot" else ""))
+    elif args.file == "-":
         data, filename, inbox = sys.stdin.buffer.read(), "stdin", None
     else:
         path = input_path(repo, args.file)
@@ -140,7 +144,8 @@ def cmd_deliver(args) -> int:
     want = args.dry and not args.summary
     p, commit = wf.deliver(repo, args.table, command, data, filename, label=args.label,
                            message=args.message, dry=args.dry, want_changes=want,
-                           inbox_file=inbox, encoding=args.encoding, date=args.date)
+                           inbox_file=inbox, encoding=args.encoding, date=args.date,
+                           from_rev=getattr(args, "from_rev", None))
     for w in p.warnings:
         warn(w)
     if args.dry:
@@ -232,6 +237,7 @@ def cmd_log(args) -> int:
             json.dump([{"commit": i.state.commit, "date": i.state.date,
                         "subject": i.state.subject, "kind": i.kind,
                         "delivery": i.state.delivery or None,
+                        **({"from": i.source[1]} if i.source else {}),
                         "summary": _summary_json(i.summary) if i.summary else None,
                         "error": i.error or None,
                         **({"changes": [change_json(spec.schema, c) for c in i.changes]}
@@ -241,6 +247,8 @@ def cmd_log(args) -> int:
             return EXIT_OK
         for i in items:
             kind = f"delivery {i.state.delivery}" if i.state.delivery else i.kind
+            if i.source:
+                kind += f", from {i.source[0]}@{i.source[1][:10]}"
             counts = str(i.summary) if i.summary else "?"
             sink.line(f"{sink.paint('~', i.state.commit[:10])}  {_short_date(i.state.date)}"
                       f"  {counts:<16} {i.state.subject}  ({kind})")
@@ -648,8 +656,14 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_ in DELIVERY_HELP.items():
         s = cmd(name, cmd_deliver, help_)
         table(s)
-        s.add_argument("--file", required=True,
-                       help="csv file ('-' for stdin; a relative path is also looked up in .csvh/inbox/)")
+        src = s.add_mutually_exclusive_group(required=True)
+        src.add_argument("--file",
+                         help="csv file ('-' for stdin; a relative path is also looked up in "
+                              ".csvh/inbox/)")
+        if name == "snapshot":
+            src.add_argument("--from", dest="from_rev", metavar="REV",
+                             help="take the table's state at REV (a branch, tag or commit); "
+                                  "the record keeps where it came from")
         s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
         s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
         s.add_argument("--label", default="", help="label for the delivery record")

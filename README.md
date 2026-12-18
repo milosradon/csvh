@@ -75,6 +75,7 @@ it makes sense, and `-o NAME` to write to `.csvh/out/NAME`.
 | deliveries | `csvh insert\|update\|upsert\|delete --file F` | change set with one operation (`append` = `insert`) |
 | | `csvh apply --file F` | change set with an `_op` column per row |
 | | `csvh snapshot --file F` | replace the whole table |
+| | `csvh snapshot --from REV` | replace the whole table with its state at another branch or commit, recording where it came from |
 | | `csvh backfill --manifest M [--clone DIR]` | deliver dated snapshots listed in a csv, oldest first; older ones go into a rebuilt clone |
 | | `csvh delivery show ID` | rebuild a delivered change set |
 | working file | `csvh status` | per table: clean, changed, or pending conflicts |

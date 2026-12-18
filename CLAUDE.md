@@ -47,7 +47,7 @@ Each row operation is a delivery: it reads a change set from a csv file (`--file
 * Diffing two commits
 * Comparing two histories
 * Several tables per repository
-* Deliveries as csv files: change sets (apply, or one row operation) and snapshots (replace the whole table)
+* Deliveries as csv files: change sets (apply, or one row operation) and snapshots (replace the whole table); a snapshot can also take a table's state at another branch or commit (`snapshot --from REV`, recorded in the record's `from` and a `Snapshot-From` trailer)
 * Views of the history: table at a state, commit log, diff as text/csv/json, delivered change sets, row history (trace), timeline of row versions, check
 * Dated deliveries (`--date`) and backfilling dated snapshots from a manifest (`backfill`)
 * The history as a plan file (`history export`), and rebuilding an edited plan into a new clone (`history rebuild`): insert snapshots into the past, re-date, move or drop deliveries
