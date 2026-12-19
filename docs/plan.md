@@ -646,8 +646,10 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 - Every commit that changes behaviour in `src/` bumps the version and adds its entry to `CHANGELOG.md` in the same commit: a breaking change bumps the minor version and is listed under **Breaking**; any other change bumps the patch version. Commits that change only docs or tests don't bump it.
 
 **Breaking changes planned within edition 1.** Each gets its CHANGELOG entry under **Breaking** when it is built:
-- **Patch deliveries and group commits** (5e): the record command `patch` and commits with records of several tables. Older csvh can't replay or check them.
+- **Patch deliveries** (5e): the record command `patch`. Older csvh can't replay or check it.
+- **Group commits** (5e): commits with records of several tables. Older csvh can't check them or keep them together in a rewrite.
 - **Hand edits refused** (5e): the pre-commit hook refuses a plain `git commit` of changed rows; edits go through `csvh commit` or `csvh group-commit`.
+- **Derived snapshots with overrides refused** (5e): a rebuild or merge that replays a `snapshot --from` delivery with overrides fails until the plan's action (or `--replay`) decides it; before, it succeeded.
 - **Plans need `action`** (5c): `history rebuild` refuses plan files without the column, and a commit missing from the plan is an error instead of a drop. Plans written by an older `export` get the column `action` with `keep` on every row. Plans stored in rebuild records stay as they were; `check` verifies only their hash.
 
 **First step (edition 1, no upgrade yet):** replace the `format` key of `tables.json` by `"edition": 1` and drop the one in delivery records, add `EDITION`/`READS`, the version output, the "upgrade csvh" error with its exit code, the install level and its warning, the `tables.json` merge driver, and the fixture for edition 1. `csvh upgrade` and the cross-edition diff come with the first real edition change.
@@ -681,8 +683,10 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
     1. The `action` column in plans (5c): `export` writes `keep`, `rebuild` requires an action on every row and a row for every commit, `drop` replaces deleting the row, `new` marks file rows; `backfill` gives its entries `new`.
     2. Overrides: computed in the replay, printed by `--dry` and `--dry --overrides` of `rebuild`, `backfill` and `merge`, and stored in the rebuild record.
     3. The actions `patch` and `snapshot` in plans and `--replay` in `csvh merge`, replaying a delivery as a patch, and the refusal of derived snapshots with overrides.
-    4. `csvh commit` and the patch record, `csvh group-commit` and group commits (check, export, rebuild, merge), the pre-commit rule against hand edits, hand edits in `check` and `log`.
-    5. The README, the plugin's references, and the map in CLAUDE.md (7). The breaking changes of 13 are in the CHANGELOG with the steps that make them.
+    4. Patch deliveries: `csvh commit` (one table, and several with `-t` or `--all`), the patch record, its check, `delivery show`, `log`, and its replay in `rebuild` and `merge`.
+    5. The pre-commit rule against hand edits; hand edits as warnings in `check` and as `hand edit` in `log`.
+    6. Group commits: `csvh group-commit`, and keeping them together in `check`, `export`, `rebuild` and `merge`.
+    7. The README, the plugin's references, and the map in CLAUDE.md (7). The breaking changes of 13 are in the CHANGELOG with the steps that make them.
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
