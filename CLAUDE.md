@@ -34,11 +34,12 @@ docs/plan.md is the spec. Read the section before changing the behaviour it cove
 | hooks and `check` | 10 |
 | command reference | 11 |
 | output, user files | 12 |
-| editions | 13 |
+| editions, versions, CHANGELOG | 13 |
 | what is done, in which order | Phases |
 
 
 # Code
 
 * One package `csvh` in `src/`, one subpackage per layer: csvio, algebra, gitx, store, domain, workflows, entry. Imports only go downward; tests/test_layers.py enforces this.
+* Every commit that changes behaviour in `src/` bumps `__version__` in `src/csvh/__init__.py` and adds a CHANGELOG.md entry (docs/plan.md, 13).
 * Tests: `uv run pytest`. The whole suite is slow (well over 5 minutes); run a path or `-k` while working, the full suite before committing.

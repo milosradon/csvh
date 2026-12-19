@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to csvh are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that would need a new edition are listed under **Breaking** and bump the minor version; every other change of behaviour bumps the patch version.
+
+## [Unreleased]
+
+## [0.1.0]
+
+First development version (tag `initial-release` marks the start of the history).
+
+### Added
+- Tables in a git repository, stored in canonical form (columns by name, rows by key) through a clean filter; row diffs and a key-aware merge driver with a conflict file and `csvh resolve`. Standalone mode with its own repository in `.csvh/git`.
+- Several tables per repository: `create` (empty tables), `rm`, `mv`, `tables`; sharded storage for large tables.
+- Deliveries, each one commit with a delivery record: `apply`, `insert`/`append`, `update`, `upsert`, `delete`, `snapshot --file`, and `snapshot --from REV`. Input encodings with `--encoding`.
+- Views: `show` (also `--at DATE`), `log`, `diff` (text, csv, json), `delivery show`, `trace`, `timeline`, `compare`, `status`, `check`.
+- Dated deliveries (`--date`), `backfill` from a manifest, `history export` and `history rebuild --clone`, with rebuild records and `history rebuilds`.
+- `csvh merge`: merging branches with deliveries by replaying them by date; hooks that report plain `git merge` of deliveries.
+- Editions: `csvh --version` prints the edition (1) and the editions it reads.
