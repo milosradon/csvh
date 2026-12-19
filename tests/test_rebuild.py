@@ -195,6 +195,51 @@ def test_invalid_plans(hist, run, tmp_path, change, message):
     assert not (tmp_path / "c").exists()
 
 
+def test_overrides_are_reported_and_recorded(hist, run, tmp_path):
+    """docs/plan.md, 5e: a later snapshot sets back what the inserted one changed."""
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;Z;x\n4;d;x\n")   # 1 changed, 2 gone, 4 new
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;new;\n")
+    feb = rows(export(run))[1]["source"]
+    code, out, err = run("history", "rebuild", "--plan", p, "--dry")
+    assert code == 0, err
+    # the Feb snapshot is its own rows: unchanged, but it overrides the inserted snapshot
+    assert f"{feb}  replayed  +2 -1 ~1" in out
+    assert f"    overrides {feb}: +1 -1 ~1" in out
+    assert out.count("overrides") == 1            # the later upsert and hand edit: same base
+
+    code, out, err = run("history", "rebuild", "--plan", p, "--dry", "--overrides")
+    assert code == 0, err
+    assert rows(out) == [
+        {"_table": "p", "_key": "id=1", "_entry": feb, "_kind": "cell", "_column": "v",
+         "_before": "a", "_rewritten": "Z", "_replayed": "A"},
+        {"_table": "p", "_key": "id=2", "_entry": feb, "_kind": "restore", "_column": "",
+         "_before": "", "_rewritten": "", "_replayed": ""},
+        {"_table": "p", "_key": "id=4", "_entry": feb, "_kind": "delete", "_column": "",
+         "_before": "", "_rewritten": "", "_replayed": ""}]
+
+    code, _, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"),
+                       "--overrides")
+    assert code == 1 and "--overrides needs --dry" in err
+    code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
+    assert code == 0, err
+    [rec] = records(tmp_path / "c")
+    entries = json.loads(rec.read_text())["entries"]
+    assert {"table": "p", "date": "2024-02-29T00:00:00Z", "source": feb, "action": "replayed",
+            "overrides": {"restored": 1, "deleted": 1, "cells": 1}} in entries
+
+
+def test_backfill_reports_overrides_too(hist, run):
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;Z;x\n4;d;x\n")
+    (hist / "m.csv").write_text("date;file\n2024-02-15;ex/x.csv\n")
+    feb = rows(export(run))[1]["source"]
+    code, out, err = run("backfill", "--manifest", "m.csv", "--dry")
+    assert code == 0, err
+    assert f"    overrides {feb}: +1 -1 ~1" in out
+    code, out, err = run("backfill", "--manifest", "m.csv", "--dry", "--overrides")
+    assert code == 0, err
+    assert [r["_kind"] for r in rows(out)] == ["cell", "restore", "delete"]
+
+
 def test_export_writes_keep_and_rebuild_needs_the_action_column(hist, run, tmp_path):
     assert {e["action"] for e in rows(export(run))} == {"keep"}
     old = "".join(";".join(line.split(";")[:3] + line.split(";")[4:]) + "\n"
@@ -327,8 +372,11 @@ def test_a_rebuild_leaves_a_record(hist, run, tmp_path, monkeypatch):
     assert rec["old_tip"] == old_tip and rec["tip"] == head(c, "HEAD~1")
     assert rec["plan"] == {"file": "plan.csv",
                            "sha256": hashlib.sha256(plan.encode()).hexdigest()}
-    [new] = rec["entries"]
+    # the new snapshot, and the Feb snapshot, which sets its row 2 back (an override, 5e)
+    new, feb = rec["entries"]
     assert new["source"] == "ex/x.csv" and new["action"] == "new"
+    assert feb["action"] == "replayed" and feb["overrides"] == {"restored": 0, "deleted": 0,
+                                                                "cells": 1}
     assert new["sha256"] == hashlib.sha256((hist / "ex/x.csv").read_bytes()).hexdigest()
     # every old commit from the start on maps to its new one; the new snapshot has no old one
     old_line = git("rev-list", "--first-parent", old_tip, cwd=hist).stdout.split()

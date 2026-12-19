@@ -34,7 +34,8 @@ class Merged:
 
 
 def merge(repo: Repo, rev: str, *, clone: Path | None = None, dry: bool = False,
-          message: str | None = None, install_command: list[str] | None = None) -> Merged:
+          message: str | None = None, install_command: list[str] | None = None,
+          detail: bool = False) -> Merged:
     """Merge ``rev`` into the current branch (section 5d)."""
     git = repo.git
     branch = gitx.rev_branch(git)
@@ -90,13 +91,14 @@ def merge(repo: Repo, rev: str, *, clone: Path | None = None, dry: bool = False,
         result.rebuilt = rebuild_into_clone(
             repo, entries, repo.root, source, clone, plan_bytes=plan, command="merge", dry=dry,
             install_command=install_command, foreign=side.foreign, prepare=prepare,
-            finish=finish)
+            finish=finish, detail=detail)
         return result
 
     base = head
     for t in side.new_tables:
         base = replay_create(repo, t, base)
-    rebuilt = rebuild_history(repo, entries, repo.root, source, foreign=side.foreign, head=base)
+    rebuilt = rebuild_history(repo, entries, repo.root, source, foreign=side.foreign, head=base,
+                              detail=detail)
     if rebuilt.start is not None:                       # placed at the tip by construction
         raise DomainError("internal error: an in-place merge would rewrite the history")
     result = Merged(rev, head, DRY if dry else MERGED, side, rebuilt)

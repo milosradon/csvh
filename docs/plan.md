@@ -437,7 +437,8 @@ csvh can't tell from a file whether its claims hold. It shows where a rewrite co
 - a row in P but not in P' that R' has: E brings back a row the rewrite deleted.
 
 Snapshots and change-set deliveries can have overrides; patches and hand edits can't, because the same collision is a conflict for them and fails the replay. An entry whose old parent is its new parent has none. Overrides are reported, not refused (with one exception, below):
-- `--dry` of `history rebuild`, `backfill` and `csvh merge` prints one line per replayed entry with overrides: `overrides <entry>: +r -d ~c` (rows brought back, rows deleted, cells). `--dry --overrides` prints them as csv instead: the key columns, `_entry`, `_kind` (`cell`, `delete`, `restore`), `_column`, `_before` (P), `_rewritten` (P'), `_replayed` (R').
+- `--dry` of `history rebuild`, `backfill` and `csvh merge` prints one line per replayed entry with overrides: `overrides <entry>: +r -d ~c` (rows brought back, rows deleted, cells). `--dry --overrides` prints them as csv instead: `_table`, `_key` (the key as `id=1`, since a plan's tables have different key columns), `_entry`, `_kind` (`cell`, `delete`, `restore`), `_column`, `_before` (P), `_rewritten` (P'), `_replayed` (R'). `--overrides` without `--dry` is an error.
+- A real run prints the same lines; tables without key columns have only the row kinds, with the whole row as `_key`.
 - The rebuild record (5c, step 8) adds an entry for each replayed entry with overrides: `{"table": …, "source": "delivery:<id>", "action": "replayed", "overrides": {"restored": r, "deleted": d, "cells": c}}`.
 
 **Deciding the replay.** The plan's `action` column (5c) sets how a `delivery:` entry is replayed:

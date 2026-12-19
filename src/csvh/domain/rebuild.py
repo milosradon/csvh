@@ -14,7 +14,9 @@ Per table of the plan:
 - every other entry (a new snapshot file, a moved delivery) goes directly
   before the table's next kept commit, or at the tip.
 From the first change on, every commit is rewritten; its table content is
-replayed (``algebra.replay``) and the delivery records follow.
+replayed (``algebra.replay``) and the delivery records follow. Every replayed
+delivery reports its overrides (``algebra.overrides``): what it sets back of
+the rewrite before it.
 
 ``csvh merge`` (section 5d) adds *foreign* entries: deliveries and hand edits
 of another branch. They are placed like new entries and replayed from their
@@ -31,8 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (DROP, DeliveryRecord, DeliveryReplay, PlanEntry, Provenance, ReplayError,
-                       Row, Summary, date_format, date_utc, delivery_name, delivery_rebuild,
+from ..algebra import (DROP, DeliveryRecord, DeliveryReplay, Override, OverrideCount, PlanEntry,
+                       Provenance, ReplayError, Row, Summary, rows_overrides, date_format, date_utc, delivery_name, delivery_rebuild,
                        delivery_snapshot_record, plan_keep, replay_edit, rows_diff)
 from ..csvio import UTF8, to_bytes
 from ..gitx import Ident, LogEntry
@@ -71,6 +73,8 @@ class Step:
     commit: str = ""                # the new commit ("" for DROPPED)
     was: str = ""                   # MOVED, REDATED: the delivery's source before
     sha256: str = ""                # NEW: the snapshot file's hash
+    overrides: OverrideCount | None = None   # replayed deliveries: what they set back
+    override_rows: list[Override] = field(default_factory=list)   # only with detail
 
 
 @dataclass
@@ -115,8 +119,10 @@ def _git_date(date: str) -> str:
 
 class _Engine:
     def __init__(self, repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
-                 encoding: str, foreign: list[Foreign] = (), head: str | None = None):
+                 encoding: str, foreign: list[Foreign] = (), head: str | None = None,
+                 detail: bool = False):
         self.repo, self.git = repo, repo.git
+        self.detail = detail
         self.plan_dir, self.source, self.encoding = plan_dir, source, encoding
         head = head or gitx.rev_head(self.git)
         if head is None:
@@ -321,6 +327,24 @@ class _Engine:
             s.add(ch)
         return s
 
+    def _overrides(self, spec: TableSpec, old_parent: str | None, new_parent: str | None,
+                   result: str | None) -> tuple[OverrideCount | None, list[Override]]:
+        """What an entry replayed on new_parent instead of old_parent sets back."""
+        if old_parent == new_parent:
+            return None, []
+        count, rows = OverrideCount(), []
+        for o in rows_overrides(spec.schema, self._rows(spec, old_parent),
+                                self._rows(spec, new_parent), self._rows(spec, result)):
+            count.add(o)
+            if self.detail:
+                rows.append(o)
+        return (count if count else None), rows
+
+    def _parent_content(self, table: str, commit: str) -> str | None:
+        """The table's content in the first parent of commit."""
+        parents = gitx.obj_commit_read(self.git, commit).parents
+        return self.repo.content_id(table, parents[0]) if parents else None
+
     def _name(self, table: str, record: DeliveryRecord) -> str:
         base = name = record.name
         n = 2
@@ -359,6 +383,7 @@ class _Engine:
         spec, e = t.spec, it.entry
         path = (self.repo.spec_at(spec.name, parent) or spec).path if parent else spec.path
         before = self.cur[spec.name]
+        ov, ov_rows = None, []
         try:
             was = sha = ""
             if it.commit is None:                      # a new snapshot file
@@ -390,6 +415,8 @@ class _Engine:
                     raise DomainError(f"a delivery named {name} exists already")
                 self.names[spec.name].add(name)
                 blob, record, keys = self._replay_delivery(spec, it.commit, name, None)
+                ov, ov_rows = self._overrides(spec, self._parent_content(spec.name, it.commit),
+                                              before, blob)
                 original = self.repo.objects.object_id(
                     f"{it.commit}:{ORIGINALS}/{spec.name}/{name}.csv")
                 self._record_files(spec, name, record, keys, original)
@@ -401,6 +428,8 @@ class _Engine:
                 old_name = e.delivery or ""
                 was = f"delivery:{old_name}"
                 blob, record, keys = self._replay_delivery(spec, it.commit, old_name, e.date)
+                ov, ov_rows = self._overrides(spec, self._parent_content(spec.name, it.commit),
+                                              before, blob)
                 name = self._name(spec.name, record)
                 original = self.repo.objects.object_id(
                     f"{it.commit}:{ORIGINALS}/{spec.name}/{old_name}.csv")
@@ -423,7 +452,8 @@ class _Engine:
                                     Ident(committer.name, committer.email, date))
         self.cur[spec.name] = blob
         src = e.source if action == NEW or not name else f"delivery:{name}"
-        self.steps.append(Step(spec.name, e.date, src, action, summary, new, was, sha))
+        self.steps.append(Step(spec.name, e.date, src, action, summary, new, was, sha, ov,
+                               ov_rows))
         return new
 
     def _replay_foreign_edit(self, spec: TableSpec, commit: str, before: str | None) -> str:
@@ -451,6 +481,7 @@ class _Engine:
             it = t.roles.get(c)
             redate = t.redated.get(c)
             name_now = ""
+            ov, ov_rows = None, []
             try:
                 if it is None:
                     content = before                   # not a commit of this table
@@ -460,6 +491,7 @@ class _Engine:
                     old_name = it.entry.delivery or ""
                     content, record, keys = self._replay_delivery(
                         spec, c, old_name, redate.entry.date if redate else None)
+                    ov, ov_rows = self._overrides(spec, blob_p, before, content)
                     name_now = self._name(name, record) if redate else old_name
                     original = self.repo.objects.object_id(
                         f"{c}:{ORIGINALS}/{name}/{old_name}.csv")
@@ -486,12 +518,13 @@ class _Engine:
             if cspec is not None:
                 changes[cspec.path] = content
             self.cur[name] = content
-            if it is not None and (content != blob_c or redate):
+            if it is not None and (content != blob_c or redate or ov):
                 action = REDATED if redate else REPLAYED
                 src = it.entry.source if not redate else f"delivery:{name_now}"
                 self.steps.append(Step(name, it.entry.date, src, action,
                                        self._summary(spec, before, content),
-                                       was=it.entry.source if redate else ""))
+                                       was=it.entry.source if redate else "",
+                                       overrides=ov, override_rows=ov_rows))
         tree = gitx.obj_tree_edit(self.git, c, {**self.overlay, **changes})
         parents = ((parent,) if parent else ()) + info.parents[1:]
         new = gitx.obj_commit_write(self.git, tree, parents, info.message, author, committer)
@@ -502,14 +535,15 @@ class _Engine:
 
 
 def rebuild_history(repo: Repo, entries: list[PlanEntry], plan_dir: Path, source: str,
-                    encoding: str = UTF8, foreign: list[Foreign] = (), head: str | None = None
-                    ) -> Rebuilt:
+                    encoding: str = UTF8, foreign: list[Foreign] = (), head: str | None = None,
+                    detail: bool = False) -> Rebuilt:
     """Write the history a plan describes into the repository's objects; move no ref.
 
     ``plan_dir`` is where file sources are relative to; ``encoding`` is their
     default encoding. Raises DomainError for an invalid plan or a commit that
     can't be replayed; nothing then points to the objects written so far.
     ``foreign``: entries of another branch to merge in (section 5d). ``head``:
-    the commit to build on, if not HEAD.
+    the commit to build on, if not HEAD. ``detail``: keep every override of the
+    steps (``Step.override_rows``), not only their counts.
     """
-    return _Engine(repo, entries, plan_dir, source, encoding, foreign, head).run()
+    return _Engine(repo, entries, plan_dir, source, encoding, foreign, head, detail).run()

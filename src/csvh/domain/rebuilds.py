@@ -63,7 +63,9 @@ def record_rebuild(repo: Repo, result: Rebuilt, *, command: str, branch: str,
         "plan": {"file": plan_file, "sha256": hashlib.sha256(plan_bytes).hexdigest()},
         "entries": [{k: v for k, v in (("table", s.table), ("date", s.date),
                                        ("source", s.source), ("action", s.action),
-                                       ("was", s.was), ("sha256", s.sha256)) if v}
+                                       ("was", s.was), ("sha256", s.sha256),
+                                       ("overrides", s.overrides.as_dict()
+                                        if s.overrides else None)) if v}
                     for s in result.steps],
         "commits": [{"old": old, "new": new, "signed": signed}
                     for old, new, signed in result.commits],

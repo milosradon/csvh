@@ -14,6 +14,8 @@ from .errors import ChangeSetError, ReplayError, SchemaError
 from .history import (TIMELINE_COLUMNS, Step, Version, history_timeline, history_trace,
                       history_versions)
 from .join import rows_join
+from .overrides import (CELL_OVERRIDE, DELETE_OVERRIDE, OVERRIDE_COLUMNS, RESTORE_OVERRIDE,
+                        Override, OverrideCount, rows_overrides)
 from .plan import (ACTIONS, COMMIT_SOURCE, DELIVERY_SOURCE, DROP, KEEP, NEW_ENTRY, PLAN_COLUMNS,
                    PlanEntry, plan_commit, plan_delivery, plan_keep)
 from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, OURS, THEIRS, Conflict,
@@ -30,6 +32,8 @@ __all__ = [
     "DELETE_MODIFY", "INSERT", "LISTED_KEYS", "OPS", "OURS", "SNAPSHOT", "THEIRS",
     "TIMELINE_COLUMNS", "UPDATE", "UPSERT", "COMMIT_SOURCE", "DELIVERY_SOURCE", "PLAN_COLUMNS",
     "ACTIONS", "DROP", "KEEP", "NEW_ENTRY",
+    "CELL_OVERRIDE", "DELETE_OVERRIDE", "OVERRIDE_COLUMNS", "RESTORE_OVERRIDE", "Override",
+    "OverrideCount", "rows_overrides",
     "PlanEntry", "plan_commit", "plan_delivery", "plan_keep", "DeliveryReplay", "ReplayError", "replay_edit",
     "ApplyStats", "ChangeRow", "ChangeSet", "ChangeSetError", "Conflict", "DeliveryRecord",
     "Hunk", "Key", "KeyCollector", "Provenance", "Resolutions", "Row", "RowChange", "Schema",

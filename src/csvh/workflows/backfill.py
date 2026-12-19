@@ -34,7 +34,7 @@ class BackfillItem:
 
 def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool = False,
              encoding: str = UTF8, source: str | None = None, clone: Path | None = None,
-             install_command: list[str] | None = None
+             install_command: list[str] | None = None, detail: bool = False
              ) -> tuple[list[BackfillItem], Rebuilt | None]:
     """Deliver a manifest's snapshots, oldest first, one dated commit each.
 
@@ -77,7 +77,7 @@ def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool 
                 f"commit of table {first.spec.name}; inserting into the past rewrites the "
                 f"history, so pass --clone DIR to build the result in a new clone")
         return items, _rebuild(repo, items, manifest, source, clone, dry, encoding,
-                               install_command)
+                               install_command, detail)
     if dry:
         return items, None
 
@@ -102,7 +102,7 @@ def backfill(repo: Repo, manifest: Path, table: str | None = None, *, dry: bool 
 
 def _rebuild(repo: Repo, items: list[BackfillItem], manifest: Path, source: str,
              clone: Path | None, dry: bool, encoding: str,
-             install_command: list[str] | None) -> Rebuilt:
+             install_command: list[str] | None, detail: bool = False) -> Rebuilt:
     """The tables' exported plans plus the new entries, rebuilt into a clone."""
     entries: list[PlanEntry] = []
     for spec in {i.spec.name: i.spec for i in items if i.status in (NEW, PAST)}.values():
@@ -114,7 +114,8 @@ def _rebuild(repo: Repo, items: list[BackfillItem], manifest: Path, source: str,
                     (e.row() + (e.encoding,) for e in entries))
     return rebuild_into_clone(repo, entries, manifest.resolve().parent, source, clone,
                               plan_bytes=plan, command="backfill", dry=dry,
-                              encoding=encoding, install_command=install_command)
+                              encoding=encoding, install_command=install_command,
+                              detail=detail)
 
 
 def _order(e: ManifestEntry) -> tuple[datetime, int]:

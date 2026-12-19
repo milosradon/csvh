@@ -37,7 +37,8 @@ def rebuild_into_clone(repo: Repo, entries: list[PlanEntry], plan_dir: Path, sou
                        install_command: list[str] | None = None,
                        foreign: Sequence[Foreign] = (),
                        prepare: Callable[[Repo], str] | None = None,
-                       finish: Callable[[Repo], None] | None = None) -> Rebuilt:
+                       finish: Callable[[Repo], None] | None = None,
+                       detail: bool = False) -> Rebuilt:
     """Rebuild the current branch from plan entries into a new clone at ``clone``.
 
     The repository itself is never changed. ``dry`` works in a temporary clone
@@ -48,7 +49,8 @@ def rebuild_into_clone(repo: Repo, entries: list[PlanEntry], plan_dir: Path, sou
     For ``csvh merge``: ``foreign`` entries of the other branch are merged in;
     ``prepare`` may add commits on top of the clone's tip first and returns the
     commit to build on (they count as inserted in the record); ``finish`` runs
-    in the checked-out clone at the end.
+    in the checked-out clone at the end. ``detail``: keep every override, not
+    only their counts (``--overrides``).
     """
     branch = gitx.rev_branch(repo.git)
     if branch is None:
@@ -67,7 +69,8 @@ def rebuild_into_clone(repo: Repo, entries: list[PlanEntry], plan_dir: Path, sou
         work = _clone(repo, target)
         old_tip = gitx.rev_head(work.git)
         head = prepare(work) if prepare is not None else None
-        result = rebuild_history(work, entries, plan_dir, source, encoding, list(foreign), head)
+        result = rebuild_history(work, entries, plan_dir, source, encoding, list(foreign), head,
+                                 detail)
         if head is not None and head != old_tip and old_tip is not None:
             added = set(gitx.run_text(work.git, "rev-list", f"{old_tip}..{head}").split())
             result = dataclasses.replace(
@@ -95,10 +98,11 @@ def rebuild_into_clone(repo: Repo, entries: list[PlanEntry], plan_dir: Path, sou
 
 def history_rebuild(repo: Repo, plan: Path, clone: Path | None, *, dry: bool = False,
                     encoding: str = UTF8, source: str | None = None,
-                    install_command: list[str] | None = None) -> Rebuilt:
+                    install_command: list[str] | None = None, detail: bool = False) -> Rebuilt:
     """``csvh history rebuild --plan P --clone DIR``: file sources are relative to P."""
     source = source or str(plan)
     entries = read_plan(plan, source)
     return rebuild_into_clone(repo, entries, plan.resolve().parent, source, clone,
                               plan_bytes=plan.read_bytes(), command="history rebuild",
-                              dry=dry, encoding=encoding, install_command=install_command)
+                              dry=dry, encoding=encoding, install_command=install_command,
+                              detail=detail)

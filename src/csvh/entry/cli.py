@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .. import CsvhError, __version__, gitx
-from ..algebra import Summary, date_format, date_utc, rows_diff_summarize
+from ..algebra import OVERRIDE_COLUMNS, Summary, date_format, date_utc, rows_diff_summarize
 from ..csvio import UTF8, normalize_encoding
 from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
                       describe_editions, diff_files, merge_files, merge_registries,
@@ -158,13 +158,35 @@ def cmd_deliver(args) -> int:
     return EXIT_OK
 
 
+def _require_dry(args) -> None:
+    if args.overrides and not args.dry:
+        raise CsvhError("--overrides needs --dry")
+
+
+def _print_overrides(args, repo: Repo, steps) -> int:
+    """``--dry --overrides``: every override of the replayed entries, as csv."""
+    rows = []
+    for s in steps:
+        spec = repo.registry_at("HEAD").tables.get(s.table)
+        for o in s.override_rows:
+            key = spec.schema.key_desc(o.key) if spec and spec.schema.keyed else ";".join(o.key)
+            rows.append((s.table, key, s.source, o.kind, o.column, o.before, o.rewritten,
+                         o.replayed))
+    with _sink(args, repo, pager=False) as sink:
+        write_rows(sink, OVERRIDE_COLUMNS, rows, "csv")
+    return EXIT_OK
+
+
 def cmd_backfill(args) -> int:
+    _require_dry(args)
     repo = _repo()
     manifest = input_path(repo, args.manifest)
     items, rebuilt = wf.backfill(repo, manifest, args.table, dry=args.dry,
                                  encoding=args.encoding, source=args.manifest,
                                  clone=Path(args.clone) if args.clone else None,
-                                 install_command=install_command())
+                                 install_command=install_command(), detail=args.overrides)
+    if args.overrides:
+        return _print_overrides(args, repo, rebuilt.steps if rebuilt else [])
     counts = {"new": 0, "past": 0, "applied": 0, "delivered": 0}
     for i in items:
         warn_if_unignored(repo, i.entry.path)
@@ -319,11 +341,14 @@ def cmd_history_export(args) -> int:
 
 
 def cmd_history_rebuild(args) -> int:
+    _require_dry(args)
     repo = _repo()
     plan = input_path(repo, args.plan)
     r = wf.history_rebuild(repo, plan, Path(args.clone) if args.clone else None, dry=args.dry,
                            encoding=args.encoding, source=args.plan,
-                           install_command=install_command())
+                           install_command=install_command(), detail=args.overrides)
+    if args.overrides:
+        return _print_overrides(args, repo, r.steps)
     _print_rebuilt(r, args.clone, args.dry)
     return EXIT_OK
 
@@ -352,11 +377,17 @@ def cmd_history_rebuilds(args) -> int:
     return EXIT_OK
 
 
+def _print_step(s, dry: bool) -> None:
+    counts = f"  {s.summary}" if s.summary is not None else ""
+    commit = f"  (commit {s.commit[:10]})" if s.commit and not dry else ""
+    print(f"{s.date}  {s.table}  {s.source}  {s.action}{counts}{commit}")
+    if s.overrides:
+        print(f"    overrides {s.source}: {s.overrides}")
+
+
 def _print_rebuilt(r, clone: str | None, dry: bool) -> None:
     for s in r.steps:
-        counts = f"  {s.summary}" if s.summary is not None else ""
-        commit = f"  (commit {s.commit[:10]})" if s.commit and not dry else ""
-        print(f"{s.date}  {s.table}  {s.source}  {s.action}{counts}{commit}")
+        _print_step(s, dry)
     if r.start is None and not r.steps:
         what = "the plan matches the history: nothing to rebuild"
     elif r.start is None:
@@ -506,9 +537,13 @@ def cmd_merge_registry(args) -> int:
 
 
 def cmd_merge(args) -> int:
+    _require_dry(args)
     repo = _repo()
     r = wf.merge(repo, args.rev, clone=Path(args.clone) if args.clone else None, dry=args.dry,
-                 message=args.message, install_command=install_command())
+                 message=args.message, install_command=install_command(),
+                 detail=args.overrides)
+    if args.overrides:
+        return _print_overrides(args, repo, r.rebuilt.steps if r.rebuilt else [])
     if r.status == "up to date":
         print(f"already up to date: {args.rev} is contained in this branch")
         return EXIT_OK
@@ -523,8 +558,7 @@ def cmd_merge(args) -> int:
         _print_rebuilt(r.rebuilt, args.clone, args.dry)
     else:
         for s in r.rebuilt.steps:
-            commit = f"  (commit {s.commit[:10]})" if s.commit and not args.dry else ""
-            print(f"{s.date}  {s.table}  {s.source}  {s.action}  {s.summary}{commit}")
+            _print_step(s, args.dry)
         n = len(r.rebuilt.steps)
         print(f"{n} entr{'y' if n == 1 else 'ies'} of {args.rev} replayed at the tip"
               + (" (dry run: nothing written)" if args.dry else ""))
@@ -614,6 +648,12 @@ def build_parser() -> argparse.ArgumentParser:
     def table(s):
         s.add_argument("-t", "--table", help="table name (default: the only table)")
 
+    def overrides_option(s):
+        s.add_argument("--overrides", action="store_true",
+                       help="with --dry: print every override as csv instead of the report "
+                            "(what a replayed delivery sets back of the rewrite before it; "
+                            "see docs/plan.md, 5e)")
+
     def out(s, formats, default):
         s.add_argument("--format", choices=formats, default=default)
         s.add_argument("-o", "--output", metavar="FILE",
@@ -685,6 +725,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="needed when an entry lies before its table's last commit: build "
                         "the rewritten history in this new folder; this repository doesn't "
                         "change")
+    overrides_option(s)
 
     s = cmd("history", None, "the history as a plan file (see docs/plan.md, 5c)")
     hsub = s.add_subparsers(dest="history_command", required=True, metavar="SUBCOMMAND")
@@ -708,6 +749,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--clone", metavar="DIR", help="new folder for the rebuilt clone")
     s.add_argument("--dry", action="store_true", help="rebuild in a temporary clone, report, "
                                                       "and remove it")
+    overrides_option(s)
     encoding_option(s, "the default encoding of snapshot files in the plan")
     s = hsub.add_parser("rebuilds", help="list the rebuild records on the current branch",
                         description="list the records that rebuilds left in this history: "
@@ -778,6 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "repository doesn't change")
     s.add_argument("--dry", action="store_true", help="replay everything and show the "
                                                       "effect; write nothing")
+    overrides_option(s)
     s.add_argument("-m", "--message", help="message of the merge commit")
 
     s = cmd("resolve", cmd_resolve,

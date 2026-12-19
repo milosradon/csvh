@@ -148,3 +148,36 @@ def test_tree_edit_leaves_index_and_working_tree_alone(g):
     assert not (d / "dir").exists()
     empty = gitx.obj_tree_edit(repo, None, {"x": blob})
     assert git("ls-tree", "--name-only", empty, cwd=d).stdout.split() == ["x"]
+
+
+def test_overrides_of_a_replayed_entry():
+    """docs/plan.md, 5e: what an entry replayed on a new parent sets back."""
+    from csvh.algebra import Override, OverrideCount, rows_overrides
+    old_parent = BASE                                                    # 1: a/10, 2: b/20
+    new_parent = [("11", "1", "a"), ("40", "4", "d")]     # aged 1, deleted 2, added 4
+    result = [("10", "1", "a"), ("20", "2", "b"), ("30", "3", "c")]   # e.g. a snapshot
+    got = list(rows_overrides(S, old_parent, new_parent, result))
+    assert got == [Override("cell", ("1",), "age", "10", "11", "10"),
+                   Override("restore", ("2",)), Override("delete", ("4",))]
+    count = OverrideCount()
+    for o in got:
+        count.add(o)
+    assert str(count) == "+1 -1 ~1" and count.as_dict() == {"restored": 1, "deleted": 1,
+                                                            "cells": 1}
+    # a row the rewrite added, changed again by the entry: its cells are overrides
+    assert list(rows_overrides(S, [], [("1", "9", "x")], [("2", "9", "x")])) == \
+        [Override("cell", ("9",), "age", "", "1", "2")]
+    # nothing the rewrite changed, or the entry keeps the rewrite's values: none
+    assert list(rows_overrides(S, BASE, BASE, result)) == []
+    assert list(rows_overrides(S, BASE, new_parent, new_parent)) == []
+
+
+def test_overrides_without_key_columns_are_rows_only():
+    from csvh.algebra import Override, rows_overrides
+    k = Schema.of(["a", "b"])
+    old_parent = [("1", "x"), ("2", "y")]
+    new_parent = [("1", "x"), ("1", "x"), ("3", "z")]    # one more (1,x), (2,y) gone, (3,z) new
+    result = [("1", "x"), ("2", "y")]
+    assert list(rows_overrides(k, old_parent, new_parent, result)) == [
+        Override("delete", ("1", "x")), Override("restore", ("2", "y")),
+        Override("delete", ("3", "z"))]

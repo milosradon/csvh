@@ -73,6 +73,25 @@ def test_in_place_merge_puts_both_branches_deliveries_on_the_first_parent_line(t
     assert code == 0 and "already up to date" in out
 
 
+def test_merge_reports_what_a_snapshot_of_the_other_branch_sets_back(two, run):
+    """docs/plan.md, 5d/5e: REV's snapshot replayed after this branch's delivery."""
+    deliver(run, two, "upsert", "id;v\n1;A\n3;c\n", "2024-02-15", "feb.csv")
+    git("checkout", "-q", "side", cwd=two)
+    deliver(run, two, "snapshot", "id;v\n1;a\n2;B\n", "2024-03-15", "mar.csv")
+    git("checkout", "-q", "main", cwd=two)
+
+    code, out, err = run("merge", "side", "--dry")
+    assert code == 0, err
+    snap = next(ln.split("  ")[2] for ln in out.splitlines() if "  merged" in ln)
+    assert f"    overrides {snap}: +0 -1 ~1" in out          # main's row 3 and cell 1
+    code, out, err = run("merge", "side", "--dry", "--overrides")
+    assert code == 0, err
+    assert out.splitlines()[1:] == [f"p;id=1;{snap};cell;v;a;A;a",
+                                    f"p;id=3;{snap};delete;;;;"]
+    code, _, err = run("merge", "side", "--overrides")
+    assert code == 1 and "--overrides needs --dry" in err
+
+
 def test_fast_forward(two, run):
     git("checkout", "-q", "side", cwd=two)
     deliver(run, two, "upsert", "id;v\n3;c\n", "2024-02-15", "feb.csv")

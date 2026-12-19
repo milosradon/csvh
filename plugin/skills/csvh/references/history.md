@@ -155,6 +155,16 @@ rebuilt from 2b5bdfe269 on: 3 commit(s) rewritten (dry run: nothing written)
 $ csvh history rebuild --plan plan.csv --clone ../products-rebuilt
 ```
 
+A replayed delivery can set back what the rewrite changed before it: a later
+snapshot restores a cell the inserted snapshot corrected, or deletes a row it
+added. These **overrides** are printed under the entry
+(`overrides delivery:<id>: +restored -deleted ~cells`) and stored in the
+rebuild record. `--dry --overrides` prints each one as csv (`_table;_key;
+_entry;_kind;_column;_before;_rewritten;_replayed`); `backfill` and
+`csvh merge` take the same option. An override is not an error: a snapshot
+straight from the source may be right to set the value back, one made from
+the table's own earlier state is not.
+
 A failure (e.g. `cell conflict at key (id=1), column w`, or an `insert` of a
 key the new snapshot already has) aborts without creating the clone. Every
 commit from the first change on gets a new id, also unrelated ones: replacing

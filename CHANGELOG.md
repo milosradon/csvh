@@ -6,6 +6,11 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.2.1]
+
+### Added
+- Overrides (docs/plan.md, 5e): `history rebuild`, `backfill` and `csvh merge` report, under each replayed delivery, what it sets back of the rewrite before it (cells changed back, rows deleted or brought back), and the rebuild record stores the counts. `--dry --overrides` prints every override as csv.
+
 ## [0.2.0]
 
 ### Breaking
