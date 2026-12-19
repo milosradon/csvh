@@ -135,7 +135,7 @@ The row commands reject a file with an `_op` column; mixed operations belong in 
 - `--file` and `--from` exclude each other; `--encoding` doesn't apply.
 
 **Rules for every delivery.**
-- **Exactly one commit.** It contains the table change and the delivery record and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every delivered change set can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt.
+- **Exactly one commit.** It contains the table change and the delivery record and nothing else (`git commit -- <paths>`, so anything else you have staged is left alone). Without `-m` the message is generated, e.g. `upsert supplier.csv: +12 -0 ~40`. Because each commit holds one delivery, every delivered change set can be rebuilt from the table state of its own commit. Two deliveries in one commit could touch the same keys, and then the first one could no longer be rebuilt. The one exception is a group commit of `csvh group-commit` (5e): patches of different tables, which can't touch each other's keys.
 - **A clean table is required:** the working file has to equal HEAD. Otherwise an edit and a delivery would end up mixed in one commit, and `check` couldn't explain the commit. Deliver edits first (`csvh commit`, see 5e) or discard them.
 - **`--dry`** runs all checks: the file format, the key rules (`insert`/`update`), the fixed properties and the clean table. It then prints what would happen, as the row diff (`+`/`-`/`~` with per-cell old → new) followed by the summary line the commit message would carry. It writes nothing: no table change, no delivery record, no commit. The exit code is the one the real run would return, so `--dry` can validate a delivery in scripts or CI. `--dry --summary` prints only the summary line, which is useful for large deliveries.
 - **A delivery that changes nothing** (e.g. an identical full copy) still makes its commit, which holds only the delivery record. `log`, `trace` and `timeline` list it, so the arrival is visible (`+0 -0 ~0`).
@@ -198,26 +198,38 @@ Snapshots often exist before csvh is used, or turn up late: extracts whose creat
 
 **The history as a plan file.** `csvh history export [-t T]` writes, for each table, one row per first-parent commit that changed the table or added one of its delivery records:
 ```
-date;table;source;label
-2024-01-31;products;delivery:20240131T000000Z-3fa9c1-erp;erp
-2024-02-29;products;delivery:20240229T000000Z-77d0e2-erp;erp
-2024-03-15;products;commit:a1b2c3d;
+date;table;source;action;label
+2024-01-31;products;delivery:20240131T000000Z-3fa9c1-erp;keep;erp
+2024-02-29;products;delivery:20240229T000000Z-77d0e2-erp;keep;erp
+2024-03-15;products;commit:a1b2c3d;keep;
 ```
 - `date`: the commit date. `label`: the delivery's label.
+- `action`: what happens to the entry. Every row states it, so the plan says explicitly what becomes of each of the table's commits; `export` writes `keep` everywhere:
+
+  | `action` | allowed on | meaning |
+  |---|---|---|
+  | `keep` | `delivery:`, `commit:` | replay by its kind (step 4) at the row's date; a changed date moves it |
+  | `patch` | `delivery:` | replay as a patch: its effective change set, merged per cell (see 5e) |
+  | `snapshot` | `delivery:` of a snapshot | replay as a snapshot, confirmed; needed only for a derived snapshot with overrides (see 5e) |
+  | `drop` | `delivery:` | remove the delivery and its record from the history |
+  | `new` | file rows | insert the file as a snapshot |
+
+  An empty or unknown action, or one not allowed on its row, is an error. `commit:` rows take only `keep` for now. Moving stays implicit in the date: a `move` action would only repeat it, and `--dry` reports `moved`.
 - `source`:
   - `delivery:<id>`: an existing delivery. Its content comes from history (`delivery show`), so no original file is needed, and it keeps its command.
   - `commit:<sha>`: a commit that changed the table's rows without a delivery: a hand edit or a merge. Empty commits (the table's `create`) are left out; a rebuild keeps them where they are, and nothing can be placed before the table's creation.
   - a file path, relative to the plan file: a new snapshot. `export` never writes this form.
 - Rows are ordered by `date` within each table; rows of one table with the same date keep their order in the file. The order between tables doesn't matter, because a plan orders only each table's own commits.
 - `export` writes the tables grouped by name, each in commit order. That is date order whenever the table's dates increase, which `--date` ensures. A table whose old commits carry decreasing dates (e.g. after a rebase) would be reordered by a rebuild; `rebuild --dry` shows it.
-- Optional `replay` column, for `delivery:` rows: empty (replay by the delivery's kind), `patch` or `snapshot` (see 5e). `export` leaves it out.
 - Optional `encoding` column, for file sources. A `kind` column is reserved for change-set files later and is an error for now, as is any other unknown column.
 
-**`csvh history rebuild --plan P --clone DIR [--dry]`** builds the history the plan describes, in a new clone; the repository it runs in is never changed. In the plan you can move or re-date a delivery (change its `date`), drop one (delete its row), or add snapshot files.
+**`csvh history rebuild --plan P --clone DIR [--dry]`** builds the history the plan describes, in a new clone; the repository it runs in is never changed. In the plan you can move or re-date a delivery (change its `date`), drop one (`action` = `drop`), replay one as a patch (`patch`), or add snapshot files (`new`).
 1. **Check the plan first**:
+   - every row has a valid `action` (above);
+   - **every commit is accounted for:** for each table in the plan, every commit that `export` would write for it has its row. A missing row is an error that names the commit (`delivery:20240229T000000Z-77d0e2-erp is not in the plan; set its action to drop to remove it`), so deleting a line can't drop a delivery by accident;
    - every file source exists; its content is checked like a `snapshot` delivery (format, encoding, columns, unique keys) when it is replayed, and a failure then removes DIR again, so nothing is left behind;
    - every `delivery:` id exists on the first-parent line of HEAD;
-   - every `commit:` row of the export is still present, with its date unchanged. Such commits may carry other work, so they stay where they are; moving or dropping them comes later;
+   - every `commit:` row keeps its date and the action `keep`. Such commits may carry other work, so they stay where they are; moving or dropping them comes later;
    - each table exists at the date of its entries, and two entries of one table on the same date and source are not allowed twice.
 2. **Order.** A plan orders only the table's own commits. A new or moved entry is placed directly before the table's next commit with a later date, or at the tip if there is none. Commits that are not in the plan (unrelated work, other tables) keep their place.
 3. **Find the start point**: the first commit where the new sequence differs from the current one. Everything before it is reused unchanged, with the same hashes. Because entries go directly before the table's next commit, only the commits from there on are rewritten.
@@ -228,7 +240,8 @@ date;table;source;label
 | snapshot (file or `delivery:`) | the snapshot's rows |
 | change-set delivery | its **delivered** change set applied to the new parent, with its command and the strict checks (an `insert` of an existing key fails) |
 | patch delivery, or hand edit | 3-way merge by key: base = its old parent, ours = its new parent, theirs = the commit. Only the cells it changed carry over |
-| delivery with `replay` = `patch` in the plan | the same, as a patch (see 5e) |
+| delivery with `action` = `patch` in the plan | the same, as a patch (see 5e) |
+| delivery with `action` = `drop` | not replayed: the commit is left out, and its record with it |
 | merge commit that changed the table | like a hand edit: what it changed compared with its first parent is merged per cell. Its other parents stay as they are; only the first-parent line is rewritten |
 | anything else | the parent's content, carried forward |
 
@@ -273,12 +286,12 @@ date;table;source;label
 
 **Failure** aborts the whole rebuild and names the commit, the delivery, the key and the reason, e.g. `cannot rebuild: insert 20240712T000000Z-1c2d3e-erp at a1b2c3d: key B already exists`. With only snapshots added or moved, the replay of snapshots and hand edits rarely fails; strict change-set deliveries and per-cell conflicts in hand edits can. Resolving single rows comes later.
 
-`--dry` runs the whole replay without writing anything, and prints the start point, one line per changed entry (`+a -d ~u`, or `moved`/`dropped`/`new`), one line per replayed entry with overrides (see 5e), the number of rewritten commits, and the failures.
+`--dry` runs the whole replay without writing anything, and prints the start point, one line per changed entry with its action and effect (`+a -d ~u`, or `moved`/`dropped`/`new`), one line per replayed entry with overrides (see 5e), the number of rewritten commits, and the failures.
 
 **`csvh backfill --manifest M [-t T] [--clone DIR] [--dry]`** adds snapshots to the current history; the history stays as it is otherwise. The manifest is a plan with file sources only: the columns `date` and `file`, and optionally `table`, `label` and `encoding`, in csvh's dialect (`;`). Without a `table` column, entries go to the `-t` table (default: the only one). Two entries for one table on the same date are an error.
 - An entry whose hash and `as_of` are already among the table's deliveries is skipped and reported as already applied. A manifest can therefore keep growing and be run again. A different file for an `as_of` that already has a delivery of the table is an error, so a corrected extract isn't silently added as a second state for the same date.
 - **All entries after the table's last commit:** they are appended in place, one dated snapshot delivery per entry, in date order. All files are checked first; if a commit fails anyway, the earlier ones stay, and running the manifest again continues.
-- **Any entry before the table's last commit:** `--clone DIR` is required. The manifest is merged into the exported plan and rebuilt as above.
+- **Any entry before the table's last commit:** `--clone DIR` is required. The manifest is merged into the exported plan, its entries with the action `new`, and rebuilt as above.
 
 **Building a history from scratch.** `create` defines the empty table, and `backfill` delivers all extracts, the first one included, in place, also in a repository with newer unrelated work:
 ```
@@ -302,6 +315,7 @@ csvh backfill --manifest history.csv -t products
 - A shuffled manifest, also split into several runs of `backfill`, gives the same history as one run in date order; a second run skips every entry.
 - In a repository with unrelated commits, other tables, change-set deliveries and hand edits: the unrelated content is unchanged in every rebuilt commit; `delivery show` gives the same rows for every delivery that was neither moved nor dropped; `check` passes in the clone; `--at` finds the inserted snapshot.
 - Replay failures (an `insert` hitting a key from the inserted snapshot, a per-cell conflict in a hand edit) abort without creating DIR.
+- A plan with a delivery's row deleted is refused and names the delivery; with its action `drop`, the delivery and its record are gone from the clone. An empty or unknown action, `drop` on a `commit:` row, and `new` on a `delivery:` row are refused.
 
 ### 5d. Merging branches with deliveries (`csvh merge`)
 A plain `git merge` combines two tables cell by cell (see 9). For hand edits that is right. For deliveries it is not:
@@ -332,7 +346,7 @@ A plain `git merge` combines two tables cell by cell (see 9). For hand edits tha
 5. **The merge commit.** On top of the replayed commits, csvh runs `git merge --no-ff --no-commit REV` (with the table merge driver keeping our side), so git merges everything that isn't csvh's: code, docs, `tables.json` and `.gitattributes` with their own drivers. It then sets every table file and the `deliveries/` and `originals/` folders of the tables involved to their replayed state, which already contains both sides, and commits with git's merge message or `-m`. The merge commit has REV as its second parent, so git knows the branch is merged, and it changes no table compared with its first parent: for the tables it is an unrelated commit.
    - If other files conflict, the merge stays in progress, as with `git merge`: resolve them, then `git commit`. The replayed commits are on the branch already; `git merge --abort` followed by `git reset --keep <old HEAD>` (csvh prints it) undoes everything.
    - In clone mode the merge commit is made in the clone, after the rebuild record; on conflicts the clone is kept with the merge in progress.
-6. **`--dry`** replays everything without moving any ref, and prints one line per entry (`merged`, `already applied`, with `+a -d ~u`, and its overrides, see 5e), whether the merge is in place or needs `--clone`, and the failures. Replaying REV's entries after this branch's commits is a rewrite in the sense of 5e: a snapshot of REV that sets back what this branch delivered is an override. **`--replay ID=patch|snapshot`** (repeatable) decides a derived delivery's replay, as the plan's `replay` column does for `history rebuild`.
+6. **`--dry`** replays everything without moving any ref, and prints one line per entry (`merged`, `already applied`, with `+a -d ~u`, and its overrides, see 5e), whether the merge is in place or needs `--clone`, and the failures. Replaying REV's entries after this branch's commits is a rewrite in the sense of 5e: a snapshot of REV that sets back what this branch delivered is an override. **`--replay ID=patch|snapshot`** (repeatable) decides a derived delivery's replay, as the plan's `action` column does for `history rebuild`.
 
 **Plain `git merge` with deliveries is reported, and can't be pushed.** A merge commit that brings deliveries of a table that are not on its first-parent line (records added on the second parent's first-parent line since the fork point that the first parent doesn't have) is:
 - refused by the **pre-commit** hook while a merge is in progress (`MERGE_HEAD`), i.e. when a merge with conflicts, or one made with `--no-commit`, is concluded with `git commit`; the message says `git merge --abort`, then `csvh merge <branch>`;
@@ -368,13 +382,25 @@ A commit's content is always a full state; git stores snapshots. Whether a commi
 
 **Edits are patches.** Someone who edits the csv changes some cells; the other rows are in the file because they were there, not because the editor confirmed them. Replayed as a snapshot, such an edit would set back everything the rewrite changed before it and the editor never saw: the cells an inserted snapshot corrected, or, in `csvh merge`, the other branch's deliveries dated before it. So an edit means its cell changes against its parent, each with the old value as its precondition.
 
-**`csvh commit -t T [--date DATE] [--label L] [--dry] [-m]`** delivers the working file's edits as a **patch delivery**:
+**`csvh commit [-t T]… [--all] [--date DATE] [--label L] [--dry] [-m]`** delivers the working files' edits as **patch deliveries**, one commit per table. For a single table:
 - The working file must differ from HEAD in its rows (an edit that only reorders rows or columns is no change) and must be a valid table: canonical after cleaning, the table's columns, unique keys, no newlines. Other rules as for every delivery (5): exactly one commit, holding the table and its record; not during a merge; atomic; `--date` with the date rules of 5c.
 - The record stores the command `patch` and provenance as usual: the file name is the table's path, the hash that of the working file's bytes, the label defaults to `edit`. Its delivered change set is its effective change set, so, as for a snapshot, the record needs nothing else; `delivery show` prints the commit's effective change set.
 - The generated message is `patch <table>: +a -d ~u`.
 - On replay (5c, step 4; 5d, step 4) it is merged per cell: base = its old parent, ours = the new parent, theirs = its commit. A cell changed on both sides, or a row edited on one side and deleted on the other, is a conflict and fails the replay.
 - `check` verifies that a patch commit changes only the table and its record, and changes its rows.
 - A full replacement is not an edit: an extract pasted into the working file is discarded there and delivered with `snapshot --file`, so that it is replayed as a snapshot.
+
+**Several tables: two commands.** They give different histories, so the command states which one is meant:
+- **`csvh commit`**: one patch commit per table, in table-name order, all with the same date and message (the generated one names its table). Every commit is an ordinary patch delivery. Between them the history holds states where some tables are changed and others not yet; use it when the tables don't have to agree with each other. With one changed table, no `-t` is needed. With several, `commit` takes them only when they are named (`-t`, repeated) or with `--all`; otherwise it stops: `2 tables changed (orders, customers): name them with -t or use --all for one commit each, or use 'csvh group-commit' for one commit`. Splitting a change by habit then takes a decision.
+- **`csvh group-commit [-t T]… [--date DATE] [--label L] [--dry] [-m]`**: one **group commit** holding the change of every changed table (or of the named ones) and each table's own patch record. No state in the history has only part of the change; use it when the tables must stay consistent with each other (e.g. keys referring from one table to another). With one table it is the same as `commit`.
+
+Both are all or nothing: every table is checked first, and if one fails or a commit fails, nothing is committed and the working files, records and index are restored. The date must satisfy the date rules (5c) of every table involved.
+
+**Group commits** are kept together wherever history is rewritten:
+- Only patches can share a commit, for now. `check` accepts a commit with records of several tables only if all of them are patches, each changing its own table, and nothing else.
+- `history export` writes one row per table, each with its own `delivery:<id>`. `history rebuild` refuses a plan in which the rows of one group commit differ in date or action, and names them; with the same date and action they move, drop or are replayed as one commit. A moved group is placed directly before the first commit that is a later-dated commit of any of its tables.
+- On replay each table's patch is merged per cell (step 4) into one new commit; a conflict in any table fails the replay. `csvh merge` replays a group from the other branch the same way, as one commit.
+- `log` shows the group commit for each of its tables, with `group: <other tables>`.
 
 **Hand edits** are commits that change a table's rows without a delivery record. The **pre-commit hook** refuses them (a non-merge commit whose staged table differs in its rows from HEAD, and which adds none of the table's records) and says `csvh commit -t T`. `create`, `mv` and `upgrade` change no rows and pass; merge commits are left to the merge guard (5d). A hand edit that gets past the hook (`--no-verify`, a clone without hooks, a commit made on a hosting service) is replayed like a patch, the only reading that can't destroy data nobody saw. `check` lists hand edits as warnings, not errors, so that a history containing them stays valid; `log` shows them as `hand edit`.
 
@@ -393,30 +419,32 @@ Snapshots and change-set deliveries can have overrides; patches and hand edits c
 - `--dry` of `history rebuild`, `backfill` and `csvh merge` prints one line per replayed entry with overrides: `overrides <entry>: +r -d ~c` (rows brought back, rows deleted, cells). `--dry --overrides` prints them as csv instead: the key columns, `_entry`, `_kind` (`cell`, `delete`, `restore`), `_column`, `_before` (P), `_rewritten` (P'), `_replayed` (R').
 - The rebuild record (5c, step 8) adds an entry for each replayed entry with overrides: `{"table": …, "source": "delivery:<id>", "action": "replayed", "overrides": {"restored": r, "deleted": d, "cells": c}}`.
 
-**Deciding the replay.** The plan's optional `replay` column sets how a `delivery:` entry is replayed:
-- empty: by its kind, as in 5c, step 4;
+**Deciding the replay.** The plan's `action` column (5c) sets how a `delivery:` entry is replayed:
+- `keep`: by its kind, as in 5c, step 4;
 - `patch`: as a patch: its effective change set at its old position, merged per cell like a hand edit. Its record becomes a patch record: command `patch`, `"was": "<old command>"`, the provenance kept, with the name unchanged. The delivered change set it had can still be read in the old history, through the rebuild record's commit map;
-- `snapshot`: by its kind, confirmed; only meaningful for the exception below.
+- `snapshot`: as a snapshot, confirmed; only meaningful for the exception below.
 
-`csvh merge` takes the same decision as `--replay ID=patch|snapshot`. `replay` on a file or `commit:` row is an error.
+`csvh merge` has no plan file to edit, and takes the same decision as `--replay ID=patch|snapshot`.
 
-**The exception: derived snapshots are refused.** A snapshot whose record has `from` (`snapshot --from REV`) is derived by construction. If its replay has overrides and its `replay` is empty, the rebuild or merge fails, names the delivery and the number of overrides, and asks for `replay` = `patch` or `snapshot`. Derivation that csvh can't see (an edited export) is caught only by the report.
+**The exception: derived snapshots are refused.** A snapshot whose record has `from` (`snapshot --from REV`) is derived by construction. If its replay has overrides and its action is `keep`, the rebuild or merge fails, names the delivery and the number of overrides, and asks for the action `patch` or `snapshot` (`--replay` in `csvh merge`). Derivation that csvh can't see (an edited export) is caught only by the report.
 
-**Edition.** Older csvh can't replay or check a `patch` record, so patch deliveries need **edition 2** (13); its `csvh upgrade` changes only the number in `tables.json`. Canonical bytes stay the same, so no cross-edition diff is needed. Overrides, the `replay` column and `--replay` write nothing older csvh would misread, and come first.
+**Edition.** Older csvh can't replay or check a `patch` record, so patch deliveries need **edition 2** (13); its `csvh upgrade` changes only the number in `tables.json`. Canonical bytes stay the same, so no cross-edition diff is needed. Overrides, the `patch` and `snapshot` actions and `--replay` write nothing older csvh would misread, and come first.
 
 **Not covered for now:** `csvh commit --as snapshot` (deliver the working file as a snapshot); a `basis` field recording the state an arbitrary delivery was derived from; resolving overrides or patch conflicts row by row.
 
 **Layers.**
 - `algebra`: overrides from (P, P', R'), streaming like the 3-way merge; the patch replay is the existing per-cell merge.
-- `domain`: the patch record and its check; the hand-edit rule for the hook and `check`; the `replay` column in the plan model; overrides and the derived-snapshot refusal in the rebuild engine.
-- `workflows` / `entry`: `csvh commit`, `--overrides`, `--replay`.
+- `domain`: the patch record and its check; the hand-edit rule for the hook and `check`; the `patch` and `snapshot` actions in the plan model; overrides and the derived-snapshot refusal in the rebuild engine.
+- `workflows` / `entry`: `csvh commit`, `csvh group-commit`, `--overrides`, `--replay`.
 
 **Tests.**
 - `csvh commit` of an edited table makes one patch commit; `delivery show` gives its effective change set; `check` passes. An edit that only reorders is refused as no change.
+- Two edited tables: a bare `csvh commit` refuses and lists them; `csvh commit --all` (or both `-t`) makes two patch commits, `csvh group-commit` one group commit with two records. A failure in the second table commits nothing with either command.
+- A plan that gives the rows of a group commit different dates or actions is refused; moving the group moves both tables' changes in one commit; `csvh merge` replays it as one commit.
 - A plain `git commit` of a changed table is refused by the hook; after `--no-verify`, `check` warns and `log` shows a hand edit.
 - A snapshot inserted before a patch that changed another cell of the same row: both changes survive the rebuild. A patch of a cell the inserted snapshot also changed fails with the key and column.
-- A snapshot inserted before a later snapshot: `--dry` reports the later snapshot's overrides with the right counts and cells; with `replay` = `patch` for the later snapshot, the inserted cells survive where it didn't change them, and its record says `"was": "snapshot"`.
-- A `snapshot --from` delivery with overrides fails the rebuild without `replay`, and succeeds with `patch` or `snapshot`; the same in `csvh merge` with `--replay`.
+- A snapshot inserted before a later snapshot: `--dry` reports the later snapshot's overrides with the right counts and cells; with the action `patch` for the later snapshot, the inserted cells survive where it didn't change them, and its record says `"was": "snapshot"`.
+- A `snapshot --from` delivery with overrides fails the rebuild with the action `keep`, and succeeds with `patch` or `snapshot`; the same in `csvh merge` with `--replay`.
 - A rebuild without changes reports no overrides.
 
 ### 6. Per-table options (`tables.json`)
@@ -507,7 +535,8 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh insert\|update\|upsert\|delete -t T --file F [same options]` | change set with one fixed operation; `append` is an alias of `insert` |
 | | `csvh snapshot -t T --file F [same options]` | replace the whole table |
 | | `csvh snapshot -t T --from REV [--date DATE] [--label L] [--dry] [-m]` | replace the whole table with its state at REV, recording where it came from (see 5) |
-| | `csvh commit -t T [--date DATE] [--label L] [--dry] [-m]` | deliver the edits of the working file as a patch (see 5e) |
+| | `csvh commit [-t T]… [--all] [--date DATE] [--label L] [--dry] [-m]` | deliver the edits of the working files as patches, one commit per table (see 5e) |
+| | `csvh group-commit [-t T]… [--date DATE] [--label L] [--dry] [-m]` | deliver the edits of several tables as one group commit (see 5e) |
 | | `csvh backfill --manifest M [-t T] [--clone DIR] [--dry]` | add dated snapshots; in place after the table's last commit, else into a new clone (see 5c) |
 | working file | `csvh status` | per table: clean or changed, pending conflicts; missing-driver warning |
 | | `csvh stage -t T` | sharded only: the replacement for `git add` |
@@ -621,10 +650,11 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
     5. CLAUDE.md, the README and the plugin's references.
 13. **`snapshot --from REV`** (5): the `from` field in provenance, the trailer, `log`, the check in `check`; then the README and the plugin.
 14. **Intent** (5e), in steps:
-    1. Overrides: computed in the replay, printed by `--dry` and `--dry --overrides` of `rebuild`, `backfill` and `merge`, and stored in the rebuild record.
-    2. The `replay` column in plans and `--replay` in `csvh merge`, replaying a delivery as a patch, and the refusal of derived snapshots with overrides.
-    3. Edition 2 and `csvh upgrade` (13); then `csvh commit` and the patch record, the pre-commit rule against hand edits, hand edits in `check` and `log`.
-    4. The README, the plugin's references, and the map in CLAUDE.md (7).
+    1. The `action` column in plans (5c): `export` writes `keep`, `rebuild` requires an action on every row and a row for every commit, `drop` replaces deleting the row, `new` marks file rows; `backfill` gives its entries `new`.
+    2. Overrides: computed in the replay, printed by `--dry` and `--dry --overrides` of `rebuild`, `backfill` and `merge`, and stored in the rebuild record.
+    3. The actions `patch` and `snapshot` in plans and `--replay` in `csvh merge`, replaying a delivery as a patch, and the refusal of derived snapshots with overrides.
+    4. Edition 2 and `csvh upgrade` (13); then `csvh commit` and the patch record, `csvh group-commit` and group commits (check, export, rebuild, merge), the pre-commit rule against hand edits, hand edits in `check` and `log`.
+    5. The README, the plugin's references, and the map in CLAUDE.md (7).
 
 ## Verification
 - Unit tests per phase. Property tests check that a reordered table gives identical canonical bytes, that applying `diff A B --format csv` to A gives B, that `delivery show` reproduces the delivered rows, and that the row versions in `timeline` rebuild every state from `show`.
