@@ -14,8 +14,8 @@ from .errors import ChangeSetError, ReplayError, SchemaError
 from .history import (TIMELINE_COLUMNS, Step, Version, history_timeline, history_trace,
                       history_versions)
 from .join import rows_join
-from .plan import (COMMIT_SOURCE, DELIVERY_SOURCE, PLAN_COLUMNS, PlanEntry, plan_commit,
-                   plan_delivery, plan_keep)
+from .plan import (ACTIONS, COMMIT_SOURCE, DELIVERY_SOURCE, DROP, KEEP, NEW_ENTRY, PLAN_COLUMNS,
+                   PlanEntry, plan_commit, plan_delivery, plan_keep)
 from .merge import (ADD_ADD, CELL, CONFLICT_COLUMNS, DELETE_MODIFY, OURS, THEIRS, Conflict,
                     Resolutions, rows_merge, rows_merge_apply_resolutions,
                     rows_merge_conflict_table, rows_merge_read_resolutions)
@@ -29,6 +29,7 @@ __all__ = [
     "ADD_ADD", "ALL_KEYS", "CELL", "CONFLICT_COLUMNS", "DEFAULT_MAX_IN_MEMORY", "DELETE",
     "DELETE_MODIFY", "INSERT", "LISTED_KEYS", "OPS", "OURS", "SNAPSHOT", "THEIRS",
     "TIMELINE_COLUMNS", "UPDATE", "UPSERT", "COMMIT_SOURCE", "DELIVERY_SOURCE", "PLAN_COLUMNS",
+    "ACTIONS", "DROP", "KEEP", "NEW_ENTRY",
     "PlanEntry", "plan_commit", "plan_delivery", "plan_keep", "DeliveryReplay", "ReplayError", "replay_edit",
     "ApplyStats", "ChangeRow", "ChangeSet", "ChangeSetError", "Conflict", "DeliveryRecord",
     "Hunk", "Key", "KeyCollector", "Provenance", "Resolutions", "Row", "RowChange", "Schema",

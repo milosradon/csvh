@@ -35,7 +35,7 @@ def test_export_lists_deliveries_and_other_commits_of_the_table(repo, run, monke
 
     code, out, err = run("history", "export")
     assert code == 0, err
-    assert out.splitlines()[0] == "date;table;source;label"
+    assert out.splitlines()[0] == "date;table;source;action;label"
     rows = plan(out)
     records = sorted(p.name[:-5] for p in (repo / ".csvh/deliveries/people").glob("*.json"))
     first = rows[0]["source"]                  # the fixture's snapshot; create is left out

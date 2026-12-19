@@ -2,7 +2,9 @@
 
 ``history export`` writes a plan, ``history rebuild`` builds a history from one.
 An entry's source is an existing delivery, an existing commit without a
-delivery (a hand edit, ``add``, a merge), or a snapshot file.
+delivery (a hand edit, a merge), or a snapshot file. Its action says what
+becomes of it: every existing commit of the table has a row, so dropping one
+is stated, not implied by a missing line.
 """
 
 from __future__ import annotations
@@ -10,9 +12,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-PLAN_COLUMNS = ("date", "table", "source", "label")
+PLAN_COLUMNS = ("date", "table", "source", "action", "label")
 DELIVERY_SOURCE = "delivery:"
 COMMIT_SOURCE = "commit:"
+
+KEEP, DROP, NEW_ENTRY = "keep", "drop", "new"
+PATCH_ACTION, SNAPSHOT_ACTION = "patch", "snapshot"      # planned (docs/plan.md, 5e)
+ACTIONS = (KEEP, PATCH_ACTION, SNAPSHOT_ACTION, DROP, NEW_ENTRY)
 
 
 @dataclass(frozen=True)
@@ -22,6 +28,7 @@ class PlanEntry:
     source: str     # delivery:<id>, commit:<sha>, or a file path
     label: str = ""
     encoding: str = ""                            # of a file source; "" = the default
+    action: str = KEEP                            # one of ACTIONS
     line: int = field(default=0, compare=False)   # in the plan file, for messages
 
     @property
@@ -35,7 +42,23 @@ class PlanEntry:
             if self.source.startswith(COMMIT_SOURCE) else None
 
     def row(self) -> tuple[str, ...]:
-        return (self.date, self.table, self.source, self.label)
+        return (self.date, self.table, self.source, self.action, self.label)
+
+    def action_error(self) -> str | None:
+        """Why the entry's action isn't allowed on its source, or None."""
+        if self.action not in ACTIONS:
+            return f"unknown action {self.action!r} (allowed: {', '.join(ACTIONS)})" \
+                if self.action else f"the action is empty (allowed: {', '.join(ACTIONS)})"
+        if self.action in (PATCH_ACTION, SNAPSHOT_ACTION):
+            return f"the action {self.action} is not supported yet"
+        if self.commit is not None:
+            return None if self.action == KEEP else \
+                f"{self.source} isn't a delivery: its action can only be keep"
+        if self.delivery is not None:
+            return None if self.action in (KEEP, DROP) else \
+                f"{self.source} is an existing delivery: its action can be keep or drop"
+        return None if self.action == NEW_ENTRY else \
+            f"{self.source} is a file: its action can only be new"
 
 
 def plan_delivery(date: str, table: str, name: str, label: str = "") -> PlanEntry:

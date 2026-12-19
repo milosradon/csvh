@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError
-from ..algebra import (PLAN_COLUMNS, SNAPSHOT, PlanEntry, Provenance, Row, Summary,
+from ..algebra import (NEW_ENTRY, PLAN_COLUMNS, SNAPSHOT, PlanEntry, Provenance, Row, Summary,
                        delivery_name, rows_diff)
 from ..csvio import UTF8, to_bytes
 from ..domain import (DomainError, ManifestEntry, Rebuilt, Repo, TableSpec, applied_deliveries,
@@ -108,7 +108,7 @@ def _rebuild(repo: Repo, items: list[BackfillItem], manifest: Path, source: str,
     for spec in {i.spec.name: i.spec for i in items if i.status in (NEW, PAST)}.values():
         entries += export_plan(repo, spec)
     entries += [PlanEntry(i.entry.as_of, i.spec.name, i.entry.file, i.entry.label,
-                          i.entry.encoding, line=i.entry.line)
+                          i.entry.encoding, NEW_ENTRY, line=i.entry.line)
                 for i in items if i.status in (NEW, PAST)]
     plan = to_bytes(PLAN_COLUMNS + ("encoding",),
                     (e.row() + (e.encoding,) for e in entries))

@@ -5,6 +5,8 @@ no ref: the caller decides where the new tip goes (a fresh clone). Only the
 first-parent line of HEAD is rewritten; second parents of merges stay.
 
 Per table of the plan:
+- every commit of the table has its row; a delivery is dropped only by the
+  action ``drop``, never by a missing row;
 - commits that aren't deliveries (``commit:``) are anchors: they stay where
   they are and can't be dropped;
 - the largest set of entries whose order still fits the plan keeps its place
@@ -29,8 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (DeliveryRecord, DeliveryReplay, PlanEntry, Provenance, ReplayError, Row,
-                       Summary, date_format, date_utc, delivery_name, delivery_rebuild,
+from ..algebra import (DROP, DeliveryRecord, DeliveryReplay, PlanEntry, Provenance, ReplayError,
+                       Row, Summary, date_format, date_utc, delivery_name, delivery_rebuild,
                        delivery_snapshot_record, plan_keep, replay_edit, rows_diff)
 from ..csvio import UTF8, to_bytes
 from ..gitx import Ident, LogEntry
@@ -176,6 +178,8 @@ class _Engine:
                     raise DomainError(f"{where}: {old_entry.source} is listed twice (see line "
                                       f"{used[commit]})")
                 used[commit] = e.line
+                if e.action == DROP:               # handled below with the other removals
+                    continue
                 if old_entry.commit is not None and date_utc(e.date) != date_utc(old_entry.date):
                     raise DomainError(f"{where}: {old_entry.source} isn't a delivery and can't "
                                       f"be moved (its date is {old_entry.date})")
@@ -186,9 +190,11 @@ class _Engine:
                     raise DomainError(f"{where}: no such file: {e.source}")
                 items.append(_Item(e, None, True))
         for e, c in old:
-            if e.commit is not None and c not in used:
-                raise DomainError(f"{self.source}: {e.source} ({e.date}) is missing; commits "
-                                  f"that aren't deliveries can't be dropped")
+            if c not in used:
+                hint = ("set its action to drop to remove it" if e.delivery is not None else
+                        "commits that aren't deliveries can't be dropped")
+                raise DomainError(f"{self.source}: {e.source} ({e.date}) is not in the plan; "
+                                  f"{hint}")
         for f in foreign:                  # after this branch's own: they go first on a tie
             if date_utc(f.entry.date) > now:
                 raise DomainError(f"{f.entry.source} ({f.commit[:10]}): {f.entry.date} lies "

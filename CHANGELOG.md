@@ -6,6 +6,14 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Breaking
+- Plans need an `action` column (`keep`, `drop`, `new`; docs/plan.md, 5c). `history rebuild` refuses a plan without it, and a commit of the table that is missing from the plan is an error instead of being dropped: drop a delivery with the action `drop`. A plan from an older `history export` gets the column with `keep` on every row.
+
+### Changed
+- `history export` writes the `action` column, with `keep` on every row; `backfill` gives its new entries the action `new` in the plan it stores in the rebuild record.
+
 ## [0.1.0]
 
 First development version (tag `initial-release` marks the start of the history).

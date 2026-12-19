@@ -407,36 +407,38 @@ every row here is a delivery:
 
 ```
 $ csvh history export
-date;table;source;label
-2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;erp
-2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;erp
-2026-03-15T00:00:00Z;prices;delivery:20260315T000000Z-e14230-erp;erp
-2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;erp
-2026-04-30T00:00:00Z;prices;delivery:20260430T000000Z-de1cd0-erp;erp
-2026-05-12T00:00:00Z;prices;delivery:20260512T000000Z-446047-supplier-x;supplier-x
-2026-05-31T00:00:00Z;prices;delivery:20260531T000000Z-85dcf7-erp;erp
+date;table;source;action;label
+2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;keep;erp
+2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;keep;erp
+2026-03-15T00:00:00Z;prices;delivery:20260315T000000Z-e14230-erp;keep;erp
+2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;keep;erp
+2026-04-30T00:00:00Z;prices;delivery:20260430T000000Z-de1cd0-erp;keep;erp
+2026-05-12T00:00:00Z;prices;delivery:20260512T000000Z-446047-supplier-x;keep;supplier-x
+2026-05-31T00:00:00Z;prices;delivery:20260531T000000Z-85dcf7-erp;keep;erp
 ```
 
-Save it, change the April date, and delete the mid-March row:
+Save it, change the April date, and set the mid-March row's action to `drop`:
 
 ```
 $ csvh history export > .csvh/inbox/plan.csv
 $ # edit .csvh/inbox/plan.csv
 $ cat .csvh/inbox/plan.csv
-date;table;source;label
-2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;erp
-2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;erp
-2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;erp
-2026-04-28;prices;delivery:20260430T000000Z-de1cd0-erp;erp
-2026-05-12T00:00:00Z;prices;delivery:20260512T000000Z-446047-supplier-x;supplier-x
-2026-05-31T00:00:00Z;prices;delivery:20260531T000000Z-85dcf7-erp;erp
+date;table;source;action;label
+2026-01-31T00:00:00Z;prices;delivery:20260131T000000Z-f6ea49-erp;keep;erp
+2026-02-28T00:00:00Z;prices;delivery:20260228T000000Z-dd1b03-erp;keep;erp
+2026-03-15T00:00:00Z;prices;delivery:20260315T000000Z-e14230-erp;drop;erp
+2026-03-31T00:00:00Z;prices;delivery:20260331T000000Z-322d8e-erp;keep;erp
+2026-04-28;prices;delivery:20260430T000000Z-de1cd0-erp;keep;erp
+2026-05-12T00:00:00Z;prices;delivery:20260512T000000Z-446047-supplier-x;keep;supplier-x
+2026-05-31T00:00:00Z;prices;delivery:20260531T000000Z-85dcf7-erp;keep;erp
 ```
 
 In a plan you can:
 
 - change a delivery's date (re-date it, or move it between others),
-- delete a delivery's row (drop it),
-- add a row with a snapshot file as its source.
+- set a delivery's action to `drop` (deleting its row is an error, so nothing
+  is dropped by accident),
+- add a row with a snapshot file as its source and the action `new`.
 
 `commit:` rows must stay, with their dates, because such commits may also
 hold other work.

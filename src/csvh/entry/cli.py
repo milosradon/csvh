@@ -691,15 +691,17 @@ def build_parser() -> argparse.ArgumentParser:
     s = hsub.add_parser("export", help="write the history as a plan: one row per commit that "
                                        "changed the table",
                         description="write the history of a table (default: every table) as a "
-                                    "plan: date;table;source;label, one row per commit that "
-                                    "changed the table")
+                                    "plan: date;table;source;action;label, one row per commit "
+                                    "that changed the table, each with the action keep")
     s.set_defaults(func=cmd_history_export)
     s.add_argument("-t", "--table", help="table name (default: every table)")
     out(s, ("csv", "json", "table"), "csv")
     s = hsub.add_parser("rebuild", help="build the history a plan describes, in a new clone",
-                        description="build the history a plan describes (date;table;source"
-                                    "[;label][;encoding]) in a new clone; this repository "
-                                    "doesn't change")
+                        description="build the history a plan describes (date;table;source;"
+                                    "action[;label][;encoding]) in a new clone; this "
+                                    "repository doesn't change. action: keep or drop for "
+                                    "existing commits (commits that aren't deliveries: keep), "
+                                    "new for snapshot files")
     s.set_defaults(func=cmd_history_rebuild)
     s.add_argument("--plan", required=True, help="the plan file (file sources are relative "
                                                  "to it)")

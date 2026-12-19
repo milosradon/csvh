@@ -55,6 +55,11 @@ def rows(text):
     return list(csv.DictReader(io.StringIO(text), delimiter=";"))
 
 
+def plan_text(entries):
+    return "date;table;source;action;label\n" + "".join(
+        f"{e['date']};{e['table']};{e['source']};{e['action']};{e['label']}\n" for e in entries)
+
+
 def head(repo, rev="HEAD"):
     return git("rev-parse", rev, cwd=repo).stdout.strip()
 
@@ -76,14 +81,14 @@ def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
     (hist / "ex" / "jan15.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
     # before the first delivery: placed after the table's empty create, which isn't in the plan
     assert "commit:" not in export(run).split("\n")[1]
-    p = write_plan(hist, export(run) + "2024-01-15;p;ex/jan15.csv;late\n")
+    p = write_plan(hist, export(run) + "2024-01-15;p;ex/jan15.csv;new;late\n")
     code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"),
                          "--dry")
     assert code == 0, err
     assert "2024-01-15T00:00:00Z  p  ex/jan15.csv  new  +2 -0 ~0" in out
     assert not (tmp_path / "c").exists()
 
-    p = write_plan(hist, export(run) + "2024-02-15;p;ex/jan15.csv;late\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/jan15.csv;new;late\n")
     code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"),
                          "--dry")
     assert code == 0, err
@@ -115,7 +120,7 @@ def test_inserting_a_snapshot_into_the_past(hist, run, tmp_path, monkeypatch):
 def test_replay_failures_abort_without_a_clone(hist, run, tmp_path):
     # the inserted snapshot sets row 1's w, which the later hand edit changed too
     (hist / "ex" / "x.csv").write_text("id;v;w\n1;A;S\n2;b;x\n3;c;x\n")
-    p = write_plan(hist, export(run) + "2024-03-15;p;ex/x.csv;\n")
+    p = write_plan(hist, export(run) + "2024-03-15;p;ex/x.csv;new;\n")
     code, _, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
     assert code == 1, err
     assert "cannot rebuild" in err and "(hand edit)" in err
@@ -129,8 +134,7 @@ def test_moving_redating_and_dropping_deliveries(hist, run, tmp_path, monkeypatc
     assert feb["source"].startswith("delivery:") and mar["source"].startswith("delivery:")
 
     def rebuild(entries, name):
-        text = "date;table;source;label\n" + "".join(
-            f"{e['date']};{e['table']};{e['source']};{e['label']}\n" for e in entries)
+        text = plan_text(entries)
         code, out, err = run("history", "rebuild", "--plan", write_plan(hist, text),
                              "--clone", str(tmp_path / name))
         return code, out, err
@@ -146,7 +150,7 @@ def test_moving_redating_and_dropping_deliveries(hist, run, tmp_path, monkeypatc
 
     # dropped: the upsert disappears with its record
     monkeypatch.chdir(hist)
-    code, out, err = rebuild([plan[0], feb, *plan[3:]], "dropped")
+    code, out, err = rebuild([plan[0], feb, dict(mar, action="drop"), *plan[3:]], "dropped")
     assert code == 0, err
     assert f"{mar['source']}  dropped" in out
     assert len(list((tmp_path / "dropped/.csvh/deliveries/p").glob("*.json"))) == 2
@@ -165,22 +169,39 @@ def test_moving_redating_and_dropping_deliveries(hist, run, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("change, message", [
     (lambda r: r[3].update(date="2025-01-01"), "isn't a delivery and can't be moved"),
-    (lambda r: r.pop(3), "is missing; commits that aren't deliveries can't be dropped"),
+    (lambda r: r.pop(3), "is not in the plan; commits that aren't deliveries can't be dropped"),
+    (lambda r: r.pop(2), "is not in the plan; set its action to drop to remove it"),
     (lambda r: r.append(dict(r[1])), "is listed twice"),
     (lambda r: r.append(dict(r[1], source="delivery:nope")), "is not in the history of table p"),
-    (lambda r: r.append(dict(r[1], source="ex/none.csv")), "no such file: ex/none.csv"),
+    (lambda r: r.append(dict(r[1], source="ex/none.csv", action="new")),
+     "no such file: ex/none.csv"),
     (lambda r: r.append(dict(r[1], table="q")), "no table named 'q'"),
-    (lambda r: r.append(dict(r[1], date="2999-01-01", source="ex/feb.csv")), "in the future"),
+    (lambda r: r.append(dict(r[1], date="2999-01-01", source="ex/feb.csv", action="new")),
+     "in the future"),
+    (lambda r: r[1].update(action=""), "line 3: the action is empty"),
+    (lambda r: r[1].update(action="move"), "line 3: unknown action 'move'"),
+    (lambda r: r[1].update(action="new"), "is an existing delivery: its action can be keep or drop"),
+    (lambda r: r[1].update(action="patch"), "the action patch is not supported yet"),
+    (lambda r: r[3].update(action="drop"), "isn't a delivery: its action can only be keep"),
+    (lambda r: r.append(dict(r[1], source="ex/feb.csv")), "is a file: its action can only be new"),
 ])
 def test_invalid_plans(hist, run, tmp_path, change, message):
     plan = rows(export(run))
     change(plan)
-    text = "date;table;source;label\n" + "".join(
-        f"{e['date']};{e['table']};{e['source']};{e['label']}\n" for e in plan)
+    text = plan_text(plan)
     code, _, err = run("history", "rebuild", "--plan", write_plan(hist, text), "--clone",
                        str(tmp_path / "c"))
     assert code == 1 and message in err, err
     assert not (tmp_path / "c").exists()
+
+
+def test_export_writes_keep_and_rebuild_needs_the_action_column(hist, run, tmp_path):
+    assert {e["action"] for e in rows(export(run))} == {"keep"}
+    old = "".join(";".join(line.split(";")[:3] + line.split(";")[4:]) + "\n"
+                  for line in export(run).splitlines())
+    code, _, err = run("history", "rebuild", "--plan", write_plan(hist, old), "--clone",
+                       str(tmp_path / "c"))
+    assert code == 1 and "missing column(s): action; a plan from an older" in err, err
 
 
 def test_clone_folder_must_be_new(hist, run, tmp_path):
@@ -248,7 +269,7 @@ def test_merges_keep_their_second_parent(hist, run, tmp_path):
     git("checkout", "-q", "main", cwd=hist)
     git("merge", "-q", "--no-ff", "-m", "merge side", "side", cwd=hist)
     (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
-    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;new;\n")
     code, _, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
     assert code == 0, err
     c = tmp_path / "c"
@@ -287,7 +308,7 @@ def records(repo):
 def test_a_rebuild_leaves_a_record(hist, run, tmp_path, monkeypatch):
     old_tip = head(hist)
     (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
-    plan = export(run) + "2024-02-15;p;ex/x.csv;late\n"
+    plan = export(run) + "2024-02-15;p;ex/x.csv;new;late\n"
     p = write_plan(hist, plan)
     code, out, err = run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))
     assert code == 0, err
@@ -340,14 +361,13 @@ def test_no_record_for_dry_runs_and_unchanged_plans(hist, run, tmp_path):
 
 def test_records_accumulate_and_check_follows_them(hist, run, tmp_path, monkeypatch):
     (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
-    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;new;\n")
     assert run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c1"))[0] == 0
     c1 = tmp_path / "c1"
     monkeypatch.chdir(c1)
     plan = rows(export(run))
-    text = "date;table;source;label\n" + "".join(
-        f"{e['date']};{e['table']};{e['source']};{e['label']}\n" for e in plan
-        if "x.csv" not in e["label"] and not e["source"].startswith("delivery:2024021"))
+    text = plan_text(dict(e, action="drop") if e["source"].startswith("delivery:2024021") else e
+                     for e in plan)
     (c1 / ".csvh/inbox/drop.csv").write_text(text)                   # drop the snapshot again
     code, _, err = run("history", "rebuild", "--plan", "drop.csv", "--clone",
                        str(tmp_path / "c2"))
@@ -366,7 +386,7 @@ def test_records_accumulate_and_check_follows_them(hist, run, tmp_path, monkeypa
 
 def test_check_finds_tampered_and_unrecorded_rewrites(hist, run, tmp_path, monkeypatch):
     (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;B;x\n")
-    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;\n")
+    p = write_plan(hist, export(run) + "2024-02-15;p;ex/x.csv;new;\n")
     assert run("history", "rebuild", "--plan", p, "--clone", str(tmp_path / "c"))[0] == 0
     c = tmp_path / "c"
     monkeypatch.chdir(c)
@@ -382,14 +402,14 @@ def test_check_finds_tampered_and_unrecorded_rewrites(hist, run, tmp_path, monke
     # records are never changed afterwards
     git("reset", "-q", "--hard", record_commit, cwd=c)
     [plan_copy] = (c / ".csvh/rebuilds").glob("*.plan.csv")
-    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;\n")
+    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;new;\n")
     git("commit", "-qam", "edit the plan copy", cwd=c)
     code, _, err = run("check")
     assert code == 1 and "was changed or removed; rebuild records are never changed" in err
     # a record committed with a plan that doesn't match its hash
     git("reset", "-q", "--hard", "HEAD~2", cwd=c)
     git("checkout", "-q", record_commit, "--", ".csvh/rebuilds", cwd=c)
-    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;\n")
+    plan_copy.write_text(plan_copy.read_text() + "2024-02-20;p;ex/y.csv;new;\n")
     git("add", ".csvh/rebuilds", cwd=c)
     git("commit", "-qm", "a record by hand", cwd=c)
     code, _, err = run("check")

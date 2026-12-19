@@ -118,15 +118,16 @@ Without `-t`, every table, grouped by name; within a table, commit order.
 
 ```
 $ csvh history export -t products
-date;table;source;label
-2024-02-29T00:00:00Z;products;delivery:20240229T000000Z-afa4d4-erp;erp
-2024-03-31T00:00:00Z;products;delivery:20240331T000000Z-511f15-erp;erp
-2026-12-16T03:09:07Z;products;commit:f20060ea66c9bf60d11218c3a88335338d17f002;
+date;table;source;action;label
+2024-02-29T00:00:00Z;products;delivery:20240229T000000Z-afa4d4-erp;keep;erp
+2024-03-31T00:00:00Z;products;delivery:20240331T000000Z-511f15-erp;keep;erp
+2026-12-16T03:09:07Z;products;commit:f20060ea66c9bf60d11218c3a88335338d17f002;keep;
 ```
 
 `date` is the commit date (UTC). `source` is `delivery:<id>` for a delivery,
 or `commit:<sha>` for anything else that changed the table's rows (a hand
-edit, a merge). The table's empty `create` commit isn't listed. `--format json|table` available.
+edit, a merge). `action` says what a rebuild does with the row; export writes
+`keep` everywhere. The table's empty `create` commit isn't listed. `--format json|table` available.
 
 ## history rebuild
 
@@ -134,18 +135,20 @@ Builds the history an edited plan describes, in a **new clone**; this
 repository doesn't change. In the plan you can:
 
 - re-date or move a delivery (change its `date`),
-- drop a delivery (delete its row),
-- add a snapshot file (`source` = a path relative to the plan; optional
-  `encoding` column).
+- drop a delivery (set its `action` to `drop`),
+- add a snapshot file (`source` = a path relative to the plan, `action` =
+  `new`; optional `encoding` column).
 
-`commit:` rows (hand edits, merges) must stay, with their dates. The
+Every commit of the table needs its row: a deleted row is an error, not a
+drop. `commit:` rows (hand edits, merges) must stay, with their dates and
+the action `keep`. The
 commits after the first change are rewritten: snapshots are their own rows,
 change-set deliveries are applied again with their command and strict
 checks, hand edits and merges carry over only the cells they changed.
 
 ```
 $ csvh history export > plan.csv
-$ echo "2024-02-15;products;extracts/late.csv;erp" >> plan.csv
+$ echo "2024-02-15;products;extracts/late.csv;new;erp" >> plan.csv
 $ csvh history rebuild --plan plan.csv --clone ../products-rebuilt --dry
 2024-02-15T00:00:00Z  products  extracts/late.csv  new  +0 -0 ~1
 rebuilt from 2b5bdfe269 on: 3 commit(s) rewritten (dry run: nothing written)

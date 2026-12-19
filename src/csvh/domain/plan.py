@@ -51,7 +51,8 @@ def export_plan(repo: Repo, spec: TableSpec, rev: str = "HEAD") -> list[PlanEntr
 def read_plan(path: Path, source: str | None = None) -> list[PlanEntry]:
     """The entries of a plan file, in file order; dates normalized to UTC.
 
-    Columns: ``date;table;source`` and optionally ``label;encoding``.
+    Columns: ``date;table;source;action`` and optionally ``label;encoding``.
+    Every row's action must be allowed on its source (``PlanEntry.action_error``).
     """
     source = source or str(path)
     try:
@@ -69,7 +70,9 @@ def read_plan(path: Path, source: str | None = None) -> list[PlanEntry]:
                           f"(allowed: {', '.join(required + PLAN_OPTIONAL)})")
     missing = [c for c in required if c not in header]
     if missing:
-        raise DomainError(f"{source}: missing column(s): {', '.join(missing)}")
+        hint = ("; a plan from an older 'history export' gets it with keep on every row"
+                if missing == ["action"] else "")
+        raise DomainError(f"{source}: missing column(s): {', '.join(missing)}{hint}")
     idx = {c: header.index(c) for c in header}
     out = []
     for n, row in enumerate(rows, start=2):
@@ -87,6 +90,10 @@ def read_plan(path: Path, source: str | None = None) -> list[PlanEntry]:
                 enc = normalize_encoding(enc)
             except CsvFormatError as e:
                 raise DomainError(f"{where}: {e}") from None
-        out.append(PlanEntry(date, cell["table"], cell["source"], cell.get("label", ""), enc,
-                             line=n))
+        entry = PlanEntry(date, cell["table"], cell["source"], cell.get("label", ""), enc,
+                          cell["action"], line=n)
+        err = entry.action_error()
+        if err:
+            raise DomainError(f"{where}: {err}")
+        out.append(entry)
     return out
