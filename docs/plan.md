@@ -15,7 +15,7 @@ v2 changes this:
 | Term | Meaning |
 |---|---|
 | **change set** | csv format describing changes: key columns, the changed columns, optional `_op` per row |
-| **delivery** | the event of applying an incoming file (`apply`, a row command, or `snapshot`) as one commit, with provenance; either a *change-set delivery* or a *snapshot delivery* |
+| **delivery** | the event of applying an incoming file (`apply`, a row command, or `snapshot`) or an edit (`commit`, `group-commit`) as one commit, with provenance; a *snapshot delivery*, a *change-set delivery* or a *patch delivery* (see below) |
 | **delivery record** | the small json in `.csvh/deliveries/` that makes a delivery rebuildable and holds its provenance |
 | **delivered change set** | what a delivery contained, including rows that changed nothing |
 | **effective change set** | what actually changed in the table between two states |
@@ -23,11 +23,32 @@ v2 changes this:
 | **plan** | a csv listing a table's history as dated entries (deliveries, commits, snapshot files); `history export` writes it, `history rebuild` builds a clone from it |
 | **csvh merge** | merging a branch by replaying its deliveries and hand edits on this branch's first-parent line, in date order, before the merge commit |
 | **retrospective change** | a snapshot inserted into the history before HEAD; the later commits are replayed on top of it |
-| **patch delivery** | an edit of the working file delivered with `csvh commit`: its cell changes against its parent, replayed per cell (see 5e) |
+| **patch delivery** | an edit of the working file delivered with `csvh commit` or `csvh group-commit`: its cell changes against its parent, replayed per cell (see 5e) |
+| **group commit** | one commit holding the patch deliveries of several tables, made by `csvh group-commit`; rewrites keep it together (see 5e) |
 | **hand edit** | a commit that changed a table's rows without a delivery record; read as a patch, because it states no intent (see 5e) |
 | **override** | a cell or row that a replayed entry sets back or deletes, although the rewrite before it changed it (see 5e) |
 
 Example: a supplier delivers 10,000 rows, and 40 of them differ from the table. That is one delivery. Its delivered change set has 10,000 rows, and its effective change set has 40.
+
+**Kinds of commits.** What matters about a commit that touches a table is what it states, because that decides how it is replayed when its parent changes (5c, 5d). There are three kinds of delivery:
+
+| kind | made by | states | replay |
+|---|---|---|---|
+| snapshot delivery | `snapshot --file`, `snapshot --from`, `backfill` | the whole table | its own rows |
+| change-set delivery | `apply`, `insert`/`update`/`upsert`/`delete` | rows as the source sent them, rows that change nothing included | its delivered change set again, with the strict key checks |
+| patch delivery | `commit`, `group-commit` | cells, each with its old value | per cell, as a 3-way merge |
+
+Commits without a delivery record either change no rows or are read as patches:
+
+| commit | rows | replay |
+|---|---|---|
+| `create` | none (an empty commit) | not in plans; stays where it is |
+| `mv`, `upgrade` | unchanged | carried forward |
+| hand edit | changed | per cell, like a patch |
+| merge commit that changes a table (only a plain `git merge` of branches with hand edits only; after `csvh merge` it changes no table) | changed | per cell, compared with its first parent |
+| unrelated commits, rebuild-record commits | none of the table's | carried forward |
+
+So replay knows three meanings: the whole state, rows, and cells. Patches can't become change sets or the reverse: a change set repeats whole rows, no-op rows included, checked by key; a patch states only changed cells, checked by their old values.
 
 ## Decisions
 
