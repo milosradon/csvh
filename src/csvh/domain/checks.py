@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .. import CsvhError, gitx
 from ..algebra import Schema
 from ..store import canonical_bytes
-from .deliveries import DeliveryRef, verify
+from .deliveries import DeliveryRef, load_record, verify
 from .errors import EditionError
 from .history import record_dir
 from .merge import merge_missing
@@ -177,6 +177,7 @@ def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
                                                      first_parent=False)}
     added = gitx.hist_added_paths(repo.git, revs, DELIVERIES, first_parent=False)
     for commit, paths in added.items():
+        problems += _group_problems(repo, commit, [p for p in paths if p.endswith(".json")])
         for path in paths:
             if not path.endswith(".json"):
                 continue
@@ -186,6 +187,27 @@ def check_deliveries(repo: Repo, revs: list[str]) -> list[Problem]:
             if msg:
                 problems.append(Problem(commit[:10], table, f"delivery {name}: {msg}"))
     return problems
+
+
+def _group_problems(repo: Repo, commit: str, records: list[str]) -> list[Problem]:
+    """A commit with deliveries of several tables: only patches may share a commit (5e)."""
+    tables = {p.split("/")[-2] for p in records}
+    if len(tables) < 2:
+        return []
+    others = []
+    for path in records:
+        table, name = path.split("/")[-2], path.split("/")[-1][:-5]
+        try:
+            record, _ = load_record(repo, DeliveryRef(table, name, path, commit))
+        except CsvhError as e:
+            return [Problem(commit[:10], table, f"delivery {name}: {e}")]
+        if not record.is_patch:
+            others.append(f"{name} ({record.command})")
+    if not others:
+        return []
+    return [Problem(commit[:10], ", ".join(sorted(tables)),
+                    f"the commit holds deliveries of several tables, but only patches may "
+                    f"share a commit (csvh group-commit): {', '.join(others)}")]
 
 
 def check_staged(repo: Repo) -> list[Problem]:

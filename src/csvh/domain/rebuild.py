@@ -19,7 +19,10 @@ delivery reports its overrides (``algebra.overrides``): what it sets back of
 the rewrite before it. A delivery with the action ``patch`` is replayed as a
 patch (its commit merged per cell) and gets a patch record; a snapshot taken
 with ``snapshot --from`` that has overrides needs the action ``patch`` or
-``snapshot`` (docs/plan.md, 5e).
+``snapshot`` (docs/plan.md, 5e). A group commit (``csvh group-commit``: patches
+of several tables) stays one commit: its rows in the plan share date and
+action, and when it moves, or comes from another branch, its parts are
+inserted together.
 
 ``csvh merge`` (section 5d) adds *foreign* entries: deliveries and hand edits
 of another branch. They are placed like new entries and replayed from their
@@ -47,7 +50,7 @@ from .errors import DomainError
 from .history import read_blob, record_dir, table_history
 from .plan import plan_history
 from .registry import TableSpec
-from .repo import ORIGINALS, Repo
+from .repo import DELIVERIES, ORIGINALS, Repo
 
 NEW, MOVED, REDATED, DROPPED, REPLAYED, MERGED, PATCHED = (
     "new", "moved", "redated", "dropped", "replayed", "merged", "patched")
@@ -111,6 +114,7 @@ class _Table:
     roles: dict[str, _Item]                                   # kept old commit -> item
     redated: dict[str, _Item] = field(default_factory=dict)  # kept deliveries with a new date
     patched: set[str] = field(default_factory=set)  # kept deliveries that become patches
+    rows: dict[str, tuple[str, str]] = field(default_factory=dict)  # delivery commit -> date, action
     gone: list[tuple[str, str, str]] = field(default_factory=list)  # (commit, name, date)
 
 
@@ -157,6 +161,35 @@ class _Engine:
                 where = _where(group[0], source) if group else source
                 raise DomainError(f"{where}: {err}") from None
             self._plan_table(spec, group, others.get(name, []))
+        self._check_groups()
+
+    def _group_tables(self, commit: str) -> set[str]:
+        """The tables whose delivery records a commit adds or changes."""
+        return {p.split("/")[-2] for p in gitx.hist_changed_paths(self.git, commit)
+                if p.startswith(f"{DELIVERIES}/") and p.endswith(".json")}
+
+    def _check_groups(self) -> None:
+        """A group commit that the plan changes is changed as a whole (5e)."""
+        for c in {c for t in self.tables.values() for c in t.rows}:
+            touched = [t for t in self.tables.values() if c in t.rows and (
+                c not in t.roles or c in t.redated or c in t.patched)]
+            if not touched:
+                continue
+            group = self._group_tables(c)
+            if len(group) < 2:
+                continue
+            parts = {name: t for name, t in self.tables.items() if c in t.rows}
+            missing = sorted(group - parts.keys())
+            what = f"{self.source}: commit {c[:10]} is a group commit of {', '.join(sorted(group))}"
+            if missing:
+                raise DomainError(f"{what}; the plan changes it, so it must list its "
+                                  f"deliveries of {', '.join(missing)} too")
+            if len({t.rows[c] for t in parts.values()}) > 1:
+                raise DomainError(f"{what}; its rows must have the same date and action")
+            if len({c in t.roles for t in parts.values()}) > 1:
+                for t in parts.values():           # one part moves: the others move with it
+                    if c in t.roles:
+                        self._unkeep(t, c)
 
     # ---- checking and placing ------------------------------------------------------
 
@@ -167,6 +200,7 @@ class _Engine:
         by_source = {e.source: (e, c) for e, c in old}
         commits = {c: (e, c) for e, c in old if e.commit is not None}
         used: dict[str, int] = {}
+        rows: dict[str, tuple[str, str]] = {}
         now = datetime.now(timezone.utc)
         items: list[_Item] = []
         for e in group:
@@ -189,6 +223,8 @@ class _Engine:
                     raise DomainError(f"{where}: {old_entry.source} is listed twice (see line "
                                       f"{used[commit]})")
                 used[commit] = e.line
+                if old_entry.delivery is not None:
+                    rows[commit] = (date_format(date_utc(e.date)), e.action)
                 if e.action == DROP:               # handled below with the other removals
                     continue
                 if old_entry.commit is not None and date_utc(e.date) != date_utc(old_entry.date):
@@ -230,7 +266,7 @@ class _Engine:
         except ValueError:
             raise DomainError(f"{self.source}: the plan reorders commits of table {spec.name} "
                               f"that aren't deliveries") from None
-        table = _Table(spec, {})
+        table = _Table(spec, {}, rows=rows)
         old_dates = {c: e.date for e, c in old}
         old_names = {c: e.delivery for e, c in old if e.delivery}
         # nothing goes before the table's first commit, usually its empty create
@@ -267,12 +303,31 @@ class _Engine:
                  if p.endswith(".json")}
         self.names[spec.name] = names - {n for _, n, _ in table.gone}
 
+    def _unkeep(self, t: _Table, c: str) -> None:
+        """Move a kept delivery out of its place: it is inserted before the table's next
+        kept commit, like a moved one."""
+        it = t.roles.pop(c)
+        t.redated.pop(c, None)
+        t.patched.discard(c)
+        later = [self.pos[k] for k in t.roles if self.pos[k] > self.pos[c]]
+        nxt = min(later, default=len(self.chain))
+        self.inserts.setdefault(nxt, []).append((date_utc(it.entry.date), 0, t.spec.name, it))
+        name = it.entry.delivery or ""
+        self._require_pure(t.spec, c, name)
+        self.removed.add(self.pos[c])
+        old_date = next((e.date for e, cc in plan_history(self.repo, t.spec, self.head)
+                         if cc == c), it.entry.date)
+        t.gone = [g for g in t.gone if g[0] != c] + [(c, name, old_date)]
+        self.names[t.spec.name].discard(name)
+
     def _require_pure(self, spec: TableSpec, commit: str, name: str) -> None:
         """A delivery that moves or is dropped must hold nothing but the delivery."""
-        cspec = self.repo.spec_at(spec.name, commit) or spec
-        allowed = (f"{record_dir(spec.name)}/", f"{ORIGINALS}/{spec.name}/")
+        tables = self._group_tables(commit) | {spec.name}     # a group commit moves whole
+        specs = [self.repo.spec_at(t, commit) for t in tables]
+        paths = {s.path for s in specs if s is not None} | {spec.path}
+        allowed = tuple(d for t in tables for d in (f"{record_dir(t)}/", f"{ORIGINALS}/{t}/"))
         others = [p for p in gitx.hist_changed_paths(self.git, commit)
-                  if p != cspec.path and not p.startswith(allowed)]
+                  if p not in paths and not p.startswith(allowed)]
         if others:
             raise DomainError(f"delivery {name} ({commit[:10]}) was committed together with "
                               f"other files ({', '.join(others[:3])}); it can't be moved or "
@@ -281,6 +336,7 @@ class _Engine:
     # ---- rewriting ------------------------------------------------------------------
 
     def run(self) -> Rebuilt:
+        self._join_groups()
         changes = set(self.inserts) | self.removed | {
             self.pos[c] for t in self.tables.values() for c in (*t.redated, *t.patched)}
         for t in self.tables.values():
@@ -309,8 +365,11 @@ class _Engine:
         new_parent = parent
         commits: list[tuple[str | None, str | None, bool]] = []
         for i in range(start, len(self.chain) + 1):
+            batches: dict[object, list[tuple[_Table, _Item]]] = {}
             for *_, name, it in sorted(self.inserts.get(i, []), key=lambda x: x[:2]):
-                new_parent = self._insert(self.tables[name], it, new_parent)
+                batches.setdefault(it.commit or id(it), []).append((self.tables[name], it))
+            for batch in batches.values():
+                new_parent = self._insert(batch, new_parent)
                 commits.append((None, new_parent, False))
             if i == len(self.chain):
                 break
@@ -326,6 +385,36 @@ class _Engine:
         return Rebuilt(self.chain[start].commit if start < len(self.chain) else None,
                        rewritten, new_parent or self.head, self.steps, parent, commits,
                        old_tip=self.head)
+
+    def _join_groups(self) -> None:
+        """Inserts from one old commit (a group commit) go in together, at the earliest place.
+
+        Each part was placed before its own table's next commit; the group goes
+        before the first of those. That must not put it before an earlier
+        commit of one of its other tables.
+        """
+        where: dict[str, list[tuple[int, tuple]]] = {}
+        for pos, lst in self.inserts.items():
+            for x in lst:
+                if x[3].commit is not None:
+                    where.setdefault(x[3].commit, []).append((pos, x))
+        for c, hits in where.items():
+            if len(hits) < 2:
+                continue
+            target = min(pos for pos, _ in hits)
+            for pos, x in hits:
+                if pos == target:
+                    continue
+                t = self.tables[x[2]]
+                if any(target <= self.pos[k] < pos for k in t.roles):
+                    raise DomainError(
+                        f"{self.source}: group commit {c[:10]} can't go to {x[3].entry.date}: "
+                        f"table {x[2]} has a commit before that place in the history that "
+                        f"comes after it there; move the group to another date")
+                self.inserts[pos].remove(x)
+                self.inserts.setdefault(target, []).append(x)
+        for pos in [p for p, lst in self.inserts.items() if not lst]:
+            del self.inserts[pos]
 
     def _signed(self, commit: str) -> bool:
         return "gpgsig" in gitx.obj_commit_read(self.git, commit).extra_headers
@@ -424,7 +513,28 @@ class _Engine:
         new_record, new_keys = replay.record()
         return blob, new_record, new_keys
 
-    def _insert(self, t: _Table, it: _Item, parent: str | None) -> str:
+    def _insert(self, batch: list[tuple[_Table, _Item]], parent: str | None) -> str:
+        """One new commit for entries that belong together (one old commit, or one new file)."""
+        changes: dict[str, str] = {}
+        steps: list[Step] = []
+        head = None
+        for t, it in batch:
+            path, blob, step, meta = self._insert_one(t, it, parent)
+            changes[path] = blob
+            steps.append(step)
+            head = head or meta
+        message, author, committer, date = head          # type: ignore[misc]
+        tree = gitx.obj_tree_edit(self.git, parent, {**self.overlay, **changes})
+        new = gitx.obj_commit_write(self.git, tree, (parent,) if parent else (), message,
+                                    Ident(author.name, author.email, date),
+                                    Ident(committer.name, committer.email, date))
+        for st in steps:
+            st.commit = new
+        self.steps += steps
+        return new
+
+    def _insert_one(self, t: _Table, it: _Item, parent: str | None):
+        """The table content of one inserted entry: (path, blob, step, commit metadata)."""
         spec, e = t.spec, it.entry
         path = (self.repo.spec_at(spec.name, parent) or spec).path if parent else spec.path
         before = self.cur[spec.name]
@@ -500,16 +610,10 @@ class _Engine:
                 raise DomainError(f"cannot merge: {e.source} at {it.commit[:10]} ({subject}): "
                                   f"{err}") from None
             raise DomainError(f"cannot rebuild: {_where(e, self.source)}: {err}") from None
-        date = _git_date(e.date)
-        tree = gitx.obj_tree_edit(self.git, parent, {**self.overlay, path: blob})
-        new = gitx.obj_commit_write(self.git, tree, (parent,) if parent else (), message,
-                                    Ident(author.name, author.email, date),
-                                    Ident(committer.name, committer.email, date))
         self.cur[spec.name] = blob
         src = e.source if action == NEW or not name else f"delivery:{name}"
-        self.steps.append(Step(spec.name, e.date, src, action, summary, new, was, sha, ov,
-                               ov_rows))
-        return new
+        step = Step(spec.name, e.date, src, action, summary, "", was, sha, ov, ov_rows)
+        return path, blob, step, (message, author, committer, _git_date(e.date))
 
     def _replay_foreign_edit(self, spec: TableSpec, commit: str, before: str | None) -> str:
         """Another branch's change that isn't a delivery, merged per cell onto ``before``."""

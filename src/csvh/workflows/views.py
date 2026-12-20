@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import CsvhError, gitx
@@ -78,6 +78,7 @@ class LogItem:
     error: str = ""
     kind: str = "hand edit"     # delivery, create or hand edit (TableState.kind)
     source: tuple[str, str] | None = None   # snapshot --from: (rev as given, commit)
+    group: list[str] = field(default_factory=list)   # group commit: the other tables
 
 
 def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False
@@ -94,8 +95,18 @@ def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = Fals
                                  s.kind(empty)))
             continue
         items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None,
-                             kind=s.kind(empty), source=_source(repo, spec, s)))
+                             kind=s.kind(empty), source=_source(repo, spec, s),
+                             group=_group(repo, spec, s)))
     return spec, list(reversed(items))
+
+
+def _group(repo: Repo, spec: TableSpec, s: TableState) -> list[str]:
+    """The other tables whose deliveries the same commit holds (a group commit, 5e)."""
+    if not s.delivery:
+        return []
+    tables = {p.split("/")[-2] for p in gitx.hist_changed_paths(repo.git, s.commit)
+              if p.startswith(f"{DELIVERIES}/") and p.endswith(".json")}
+    return sorted(tables - {spec.name})
 
 
 def _source(repo: Repo, spec: TableSpec, s: TableState) -> tuple[str, str] | None:

@@ -145,7 +145,8 @@ repository doesn't change. In the plan you can:
   `new`; optional `encoding` column).
 
 Every commit of the table needs its row: a deleted row is an error, not a
-drop. `commit:` rows (hand edits, merges) must stay, with their dates and
+drop. A group commit (`csvh group-commit`) has a row per table; give them
+the same date and action, and it moves or drops as one commit. `commit:` rows (hand edits, merges) must stay, with their dates and
 the action `keep`. The
 commits after the first change are rewritten: snapshots are their own rows,
 change-set deliveries are applied again with their command and strict

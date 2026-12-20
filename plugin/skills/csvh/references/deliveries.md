@@ -132,6 +132,12 @@ delivered 20261220T090000Z-afa4d4-edit to prices as a patch: +0 -0 ~1 (commit 53
   `delivery show` gives the commit against its parent, with `_op`.
 - On a rebuild or merge a patch is merged cell by cell: only the cells it
   changed carry over, and a cell changed on both sides fails the replay.
+- Tables that must agree with each other (keys referring from one to the
+  other) go into one commit with `csvh group-commit [-t T]…` (default: every
+  changed table): one **group commit** with each table's patch record. `log`
+  shows it with `group: <other tables>`; rebuilds and merges move, drop and
+  replay it as a whole, so in a plan its rows need the same date and action.
+  Only patches can share a commit.
 - A full extract pasted into the working file is not an edit: deliver it
   with `snapshot --file`.
 - A plain `git commit` of changed rows is refused by the pre-commit hook.

@@ -102,7 +102,8 @@ csvh commit -m "Bolt price correction"
 ```
 
 With several changed tables, name them (`-t`, repeated) or pass `--all`:
-one commit per table.
+one commit per table. If the tables must agree with each other (keys
+referring between them), use `csvh group-commit` instead: one commit for all.
 
 **Delivery**, from a csv file. One command = one commit:
 

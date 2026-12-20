@@ -215,8 +215,10 @@ def cmd_backfill(args) -> int:
 def cmd_commit(args) -> int:
     repo = _repo()
     want = args.dry and not args.summary
-    done = wf.commit_edits(repo, args.table, args.all, label=args.label, message=args.message,
-                           dry=args.dry, want_changes=want, date=args.date)
+    group = args.command == "group-commit"
+    done = wf.commit_edits(repo, args.table, getattr(args, "all", False), label=args.label,
+                           message=args.message, dry=args.dry, want_changes=want,
+                           date=args.date, group=group)
     if args.dry:
         with _sink(args, repo) as sink:
             for p, _ in done:
@@ -228,6 +230,8 @@ def cmd_commit(args) -> int:
     for p, commit in done:
         print(f"delivered {p.record.name} to {p.spec.name} as a patch: {p.summary} "
               f"(commit {commit[:10]})")                                # type: ignore[index]
+    if group and len(done) > 1:
+        print(f"one group commit for {len(done)} tables")
     return EXIT_OK
 
 
@@ -279,6 +283,7 @@ def cmd_log(args) -> int:
                         "subject": i.state.subject, "kind": i.kind,
                         "delivery": i.state.delivery or None,
                         **({"from": i.source[1]} if i.source else {}),
+                        **({"group": i.group} if i.group else {}),
                         "summary": _summary_json(i.summary) if i.summary else None,
                         "error": i.error or None,
                         **({"changes": [change_json(spec.schema, c) for c in i.changes]}
@@ -290,6 +295,8 @@ def cmd_log(args) -> int:
             kind = f"delivery {i.state.delivery}" if i.state.delivery else i.kind
             if i.source:
                 kind += f", from {i.source[0]}@{i.source[1][:10]}"
+            if i.group:
+                kind += f", group: {', '.join(i.group)}"
             counts = str(i.summary) if i.summary else "?"
             sink.line(f"{sink.paint('~', i.state.commit[:10])}  {_short_date(i.state.date)}"
                       f"  {counts:<16} {i.state.subject}  ({kind})")
@@ -750,6 +757,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--label", default="", help="label for the delivery records (default: edit)")
     date_option(s, "the date the edit is from (ISO 8601, e.g. 2024-01-31; default: now)")
     s.add_argument("-m", "--message", help="commit message (the same for every table)")
+
+    s = cmd("group-commit", cmd_commit,
+            "deliver the edits of several tables as patches in one commit, for tables that "
+            "must stay consistent with each other (see docs/plan.md, 5e)")
+    s.add_argument("-t", "--table", action="append", default=[],
+                   help="table to commit (repeatable; default: every changed table)")
+    s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
+    s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
+    s.add_argument("--label", default="", help="label for the delivery records (default: edit)")
+    date_option(s, "the date the edit is from (ISO 8601, e.g. 2024-01-31; default: now)")
+    s.add_argument("-m", "--message", help="commit message")
 
     s = cmd("backfill", cmd_backfill,
             "deliver the dated snapshots of a manifest, oldest first (see docs/plan.md, 5c)")

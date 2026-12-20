@@ -84,15 +84,17 @@ def _changed(repo: Repo, spec: TableSpec) -> bool:
 
 def commit_edits(repo: Repo, names: list[str], every: bool = False, *, label: str = "",
                  message: str | None = None, dry: bool = False, want_changes: bool = False,
-                 date: datetime | None = None) -> list[tuple[Prepared, str | None]]:
+                 date: datetime | None = None, group: bool = False
+                 ) -> list[tuple[Prepared, str | None]]:
     """``csvh commit``: deliver the working files' edits as patches, one commit per table.
 
     ``names``: the tables to commit; none means the one changed table, and
     with several changed tables they must be named or ``every`` given
-    (docs/plan.md, 5e). Every table is checked before anything is written; if
-    a commit fails, the commits made so far are undone and the working files,
-    records and index restored. Returns (prepared, commit) per table, commit
-    None for dry runs.
+    (docs/plan.md, 5e). ``group`` (``csvh group-commit``): one commit for all
+    of them, by default every changed table. Every table is checked before
+    anything is written; if a commit fails, the commits made so far are
+    undone and the working files, records and index restored. Returns
+    (prepared, commit) per table, commit None for dry runs.
     """
     reg = repo.registry(write=True)
     if names and every:
@@ -110,10 +112,11 @@ def commit_edits(repo: Repo, names: list[str], every: bool = False, *, label: st
             _require_editable(repo, spec)
         if not specs:
             raise DomainError("no table has changes to commit")
-        if len(specs) > 1 and not every:
+        if len(specs) > 1 and not every and not group:
             raise DomainError(
                 f"{len(specs)} tables changed ({', '.join(s.name for s in specs)}): name them "
-                f"with -t or use --all for one commit each")
+                f"with -t or use --all for one commit each, or use 'csvh group-commit' for "
+                f"one commit")
     specs.sort(key=lambda spec: spec.name)
     as_of = ""
     if date is not None:
@@ -133,7 +136,7 @@ def commit_edits(repo: Repo, names: list[str], every: bool = False, *, label: st
             prepared.append((p, tmp))
         if dry:
             return [(p, None) for p, _ in prepared]
-        return _commit_patches(repo, prepared, message, as_of)
+        return _commit_patches(repo, prepared, message, as_of, group)
     finally:
         for _, tmp in prepared:
             if tmp is not None and tmp.exists():
@@ -149,8 +152,9 @@ def _require_editable(repo: Repo, spec: TableSpec) -> None:
 
 
 def _commit_patches(repo: Repo, prepared: list[tuple[Prepared, Path | None]],
-                    message: str | None, as_of: str) -> list[tuple[Prepared, str | None]]:
-    """One commit per prepared patch; all of them or none."""
+                    message: str | None, as_of: str, group: bool = False
+                    ) -> list[tuple[Prepared, str | None]]:
+    """One commit per prepared patch, or one for all (``group``); all of them or none."""
     git = repo.git
     old_head = gitx.rev_head(git)
     files = [record_files(repo, p) for p, _ in prepared]
@@ -164,9 +168,16 @@ def _commit_patches(repo: Repo, prepared: list[tuple[Prepared, Path | None]],
                 (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (repo.root / path).write_bytes(content)
             gitx.git_add(git, p.spec.path, *fs)
+            if group:
+                continue
             msg = message or f"patch {p.spec.name}: {p.summary}"
             out.append((p, gitx.git_commit_only(git, msg, p.spec.path, *fs,
                                                 date=as_of or None)))
+        if group:
+            msg = message or (f"patch {', '.join(p.spec.name for p, _ in prepared)}: " +
+                              "; ".join(f"{p.spec.name} {p.summary}" for p, _ in prepared))
+            commit = gitx.git_commit_only(git, msg, *paths, date=as_of or None)
+            out = [(p, commit) for p, _ in prepared]
     except BaseException:
         if gitx.rev_head(git) != old_head:
             gitx.run(git, "reset", "--soft", "-q", old_head)   # type: ignore[arg-type]

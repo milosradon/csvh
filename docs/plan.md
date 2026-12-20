@@ -419,7 +419,7 @@ Both are all or nothing: every table is checked first, and if one fails or a com
 
 **Group commits** are kept together wherever history is rewritten:
 - Only patches can share a commit, for now. `check` accepts a commit with records of several tables only if all of them are patches, each changing its own table, and nothing else.
-- `history export` writes one row per table, each with its own `delivery:<id>`. `history rebuild` refuses a plan in which the rows of one group commit differ in date or action, and names them; with the same date and action they move, drop or are replayed as one commit. A moved group is placed directly before the first commit that is a later-dated commit of any of its tables.
+- `history export` writes one row per table, each with its own `delivery:<id>`. `history rebuild` refuses a plan in which the rows of one group commit differ in date or action, and one that changes a group commit but leaves out some of its rows, and names the commit; with the same date and action they move, drop or are replayed as one commit. A moved group is placed directly before the first commit that is a later-dated commit of any of its tables. If that place is before an earlier-dated commit of another of its tables (their commits interleave), the rebuild stops and asks for another date.
 - On replay each table's patch is merged per cell (step 4) into one new commit; a conflict in any table fails the replay. `csvh merge` replays a group from the other branch the same way, as one commit.
 - `log` shows the group commit for each of its tables, with `group: <other tables>`.
 

@@ -27,7 +27,7 @@ docs/plan.md is the spec. Read the section before changing the behaviour it cove
 | encodings | 5b |
 | dates, plans, `history rebuild`, `backfill`, rebuild records | 5c |
 | `csvh merge` | 5d |
-| edits, patch deliveries, overrides | 5e |
+| edits, patch deliveries, group commits, hand edits, overrides | 5e |
 | per-table options | 6 |
 | layers | 8 |
 | merge conflicts | 9 |

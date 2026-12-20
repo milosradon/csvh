@@ -139,3 +139,129 @@ def test_a_plain_git_commit_of_changed_rows_is_refused(two, run):
     assert "(hand edit)" in run("log", "-t", "q")[1].splitlines()[0]
     out = json.loads(run("log", "-t", "q", "--format", "json")[1])
     assert out[0]["kind"] == "hand edit"
+
+
+def group(two, run, date="2024-03-31"):
+    (two / "p.csv").write_text("id;v\n1;A\n2;b\n")
+    (two / "q.csv").write_text("id;v\n1;a\n2;B\n")
+    code, out, err = run("group-commit", "--date", date, "-m", "p and q together")
+    assert code == 0, err
+    return head(two)
+
+
+def plan_rows(run):
+    import csv
+    import io
+    code, out, err = run("history", "export")
+    assert code == 0, err
+    return list(csv.DictReader(io.StringIO(out), delimiter=";"))
+
+
+def write_plan(two, rows, extra=""):
+    text = "date;table;source;action;label\n" + "".join(
+        f"{r['date']};{r['table']};{r['source']};{r['action']};{r['label']}\n" for r in rows)
+    (two / "plan.csv").write_text(text + extra)
+    return "plan.csv"
+
+
+def test_group_commit_holds_several_tables(two, run):
+    code, _, err = run("commit")
+    assert code == 1 and "no table has changes" in err
+    (two / "p.csv").write_text("id;v\n1;A\n2;b\n")
+    (two / "q.csv").write_text("id;v\n1;a\n2;B\n")
+    code, _, err = run("commit")
+    assert code == 1 and "or use 'csvh group-commit' for one commit" in err
+    c = group(two, run)
+    assert git("show", "--name-only", "--format=", c, cwd=two).stdout.split() == [
+        *[f".csvh/deliveries/{t}/{records(two, t)[-1].name}" for t in ("p", "q")],
+        "p.csv", "q.csv"]
+    assert ", group: q)" in run("log", "-t", "p")[1].splitlines()[0]
+    assert json.loads(run("log", "-t", "q", "--format", "json")[1])[0]["group"] == ["p"]
+    assert run("check")[0] == 0
+
+
+def test_only_patches_share_a_commit(two, run):
+    for t in ("p", "q"):
+        (two / "ex" / f"{t}2.csv").write_text("id;v\n1;x\n")
+        assert run("snapshot", "-t", t, "--file", f"ex/{t}2.csv")[0] == 0
+    git("reset", "-q", "--soft", "HEAD~2", cwd=two)
+    git("commit", "--no-verify", "-qm", "two snapshots in one commit", cwd=two)
+    code, _, err = run("check")
+    assert code == 1 and "only patches may share a commit" in err, err
+
+
+def test_rebuilds_keep_a_group_commit_together(two, run, tmp_path, monkeypatch):
+    group(two, run)
+    rows = plan_rows(run)
+    g = [r for r in rows if r["date"].startswith("2024-03-31")]
+    assert len(g) == 2
+
+    # a snapshot inserted before it: the group is replayed in place, still one commit
+    (two / "ex" / "feb.csv").write_text("id;v\n1;a\n2;b\n3;c\n")
+    code, out, err = run("history", "rebuild", "--plan",
+                         write_plan(two, rows, "2024-02-15;p;ex/feb.csv;new;\n"),
+                         "--clone", str(tmp_path / "ins"))
+    assert code == 0, err
+    c = tmp_path / "ins"
+    assert git("log", "-1", "--skip=1", "--format=%s", cwd=c).stdout.strip() == \
+        "p and q together"
+    assert (c / "p.csv").read_text() == "id;v\n1;A\n2;b\n3;c\n"
+
+    # its rows must agree, and a plan that changes it must list all of it
+    for r in g:
+        r["action"] = "drop"
+    g[1]["action"] = "keep"
+    code, _, err = run("history", "rebuild", "--plan", write_plan(two, rows), "--dry")
+    assert code == 1 and "rows must have the same date and action" in err, err
+    g[1]["action"] = "drop"
+    code, _, err = run("history", "rebuild", "--plan",
+                       write_plan(two, [r for r in rows if r["table"] == "p"]), "--dry")
+    assert code == 1 and "must list its deliveries of q too" in err, err
+
+    # dropped as a whole
+    code, out, err = run("history", "rebuild", "--plan", write_plan(two, rows), "--clone",
+                         str(tmp_path / "drop"))
+    assert code == 0, err
+    d = tmp_path / "drop"
+    assert (d / "p.csv").read_text() == "id;v\n1;a\n2;b\n"
+    assert (d / "q.csv").read_text() == "id;v\n1;a\n2;b\n"
+    monkeypatch.chdir(d)
+    assert run("check")[0] == 0
+
+
+def test_a_moved_group_commit_stays_one_commit(two, run, tmp_path, monkeypatch):
+    group(two, run)
+    (two / "ex" / "apr.csv").write_text("id;v\n3;c\n")
+    assert run("upsert", "-t", "p", "--file", "ex/apr.csv", "--date", "2024-04-30")[0] == 0
+    rows = plan_rows(run)
+    for r in rows:
+        if r["date"].startswith("2024-03-31"):
+            r["date"] = "2024-05-15"
+    code, out, err = run("history", "rebuild", "--plan", write_plan(two, rows), "--clone",
+                         str(tmp_path / "c"))
+    assert code == 0, err
+    c = tmp_path / "c"
+    subjects = git("log", "--format=%s", cwd=c).stdout.splitlines()
+    assert subjects[1] == "p and q together" and subjects[2].startswith("upsert")
+    assert git("log", "-1", "--skip=1", "--format=%aI", cwd=c).stdout.startswith("2024-05-15")
+    assert (c / "p.csv").read_text() == "id;v\n1;A\n2;b\n3;c\n"
+    monkeypatch.chdir(c)
+    assert run("check")[0] == 0
+    assert ", group: q)" in run("log", "-t", "p")[1].splitlines()[0]
+
+
+def test_csvh_merge_replays_a_group_commit_as_one_commit(two, run):
+    git("checkout", "-qb", "side", cwd=two)
+    group(two, run)
+    git("checkout", "-q", "main", cwd=two)
+    (two / "notes.txt").write_text("main\n")
+    git("add", "notes.txt", cwd=two)
+    git("commit", "-qm", "main work", cwd=two)
+    code, out, err = run("merge", "side")
+    assert code == 0, err
+    first_parent = git("log", "--first-parent", "--format=%s", cwd=two).stdout.splitlines()
+    assert first_parent[1] == "p and q together" and first_parent[2] == "main work"
+    assert first_parent.count("p and q together") == 1
+    assert (two / "p.csv").read_text() == "id;v\n1;A\n2;b\n"
+    assert (two / "q.csv").read_text() == "id;v\n1;a\n2;B\n"
+    assert run("check")[0] == 0

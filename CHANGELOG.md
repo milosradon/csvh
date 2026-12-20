@@ -6,6 +6,17 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Added
+- `csvh group-commit [-t T]…`: the edits of several tables as patches in one commit, with one patch record per table (docs/plan.md, 5e). `log` shows such a group commit with `group: <other tables>` (`group` in `--format json`).
+- `history rebuild`, `backfill` and `csvh merge` keep a group commit together: it is replayed, moved or dropped as one commit.
+- With several changed tables, the error of a bare `csvh commit` also offers `csvh group-commit`.
+
+### Breaking
+- `check` refuses a commit with deliveries of several tables unless all of them are patches.
+- `history rebuild` refuses a plan whose rows of one group commit differ in date or action, or that changes a group commit without listing all its rows.
+
 ## [0.4.0]
 
 ### Breaking
