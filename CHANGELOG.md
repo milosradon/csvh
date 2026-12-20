@@ -6,6 +6,17 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Breaking
+- A `snapshot --from` delivery that sets back what a rewrite changed (overrides) stops `history rebuild`, `backfill --clone` and `csvh merge` until its replay is decided: the plan's action `patch` or `snapshot`, or `csvh merge --replay ID=patch|snapshot` (docs/plan.md, 5e). Before, it was replayed as a snapshot.
+- Patch records (`"command": "patch"`, with `"was"`): older csvh can't read or check them.
+
+### Added
+- Plan actions `patch` (replay a delivery per cell, keeping only the cells it changed; its record becomes a patch record) and `snapshot` (confirm a snapshot delivery as a snapshot).
+- `csvh merge --replay ID=patch|snapshot` decides the replay of the merged branch's deliveries.
+- `delivery show`, `check` and later rebuilds and merges handle patch records; a patch's delivered change set is its commit against its parent.
+
 ## [0.2.1]
 
 ### Added

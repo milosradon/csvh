@@ -7,14 +7,15 @@ commit joins the other branch, for everything that isn't csvh's.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import gitx
-from ..algebra import PLAN_COLUMNS, PlanEntry
+from ..algebra import PATCH_ACTION, PLAN_COLUMNS, SNAPSHOT_ACTION, PlanEntry
 from ..csvio import to_bytes
-from ..domain import (DELIVERIES, ORIGINALS, DomainError, MergeSide, Rebuilt, Repo, export_plan,
-                      merge_side, rebuild_history, replay_create)
+from ..domain import (DELIVERIES, ORIGINALS, DomainError, Foreign, MergeSide, Rebuilt, Repo,
+                      export_plan, merge_side, rebuild_history, replay_create)
 from .rebuild import rebuild_into_clone
 
 UP_TO_DATE, FAST_FORWARD, MERGED, CONFLICTS, DRY = (
@@ -35,8 +36,12 @@ class Merged:
 
 def merge(repo: Repo, rev: str, *, clone: Path | None = None, dry: bool = False,
           message: str | None = None, install_command: list[str] | None = None,
-          detail: bool = False) -> Merged:
-    """Merge ``rev`` into the current branch (section 5d)."""
+          detail: bool = False, replay: dict[str, str] | None = None) -> Merged:
+    """Merge ``rev`` into the current branch (section 5d).
+
+    ``replay``: delivery id (or unique prefix) of ``rev`` -> ``patch`` or
+    ``snapshot``, how to replay it (section 5e; like a plan's action).
+    """
     git = repo.git
     branch = gitx.rev_branch(git)
     if branch is None:
@@ -58,6 +63,7 @@ def merge(repo: Repo, rev: str, *, clone: Path | None = None, dry: bool = False,
         return Merged(rev, head, DRY if dry else FAST_FORWARD)
 
     side = merge_side(repo, head, other, rev)
+    side.foreign = _replay_actions(side.foreign, replay or {}, rev)
     reg = repo.registry_at(head)
     entries: list[PlanEntry] = []
     for name in sorted({f.entry.table for f in side.foreign}):
@@ -153,3 +159,20 @@ def _merge_commit(repo: Repo, other: str, message: str) -> tuple[str, list[str]]
         return "", unmerged
     gitx.run(git, "commit", "--quiet", "--no-edit")
     return gitx.rev_head(git) or "", []
+
+
+def _replay_actions(foreign: list[Foreign], replay: dict[str, str], rev: str) -> list[Foreign]:
+    """The other branch's entries with the actions ``--replay`` gives them."""
+    actions: dict[str, str] = {}
+    names = [f.entry.delivery for f in foreign if f.entry.delivery]
+    for ident, action in replay.items():
+        if action not in (PATCH_ACTION, SNAPSHOT_ACTION):
+            raise DomainError(f"--replay {ident}={action}: the action must be patch or snapshot")
+        hits = [n for n in names if n == ident] or [n for n in names if n.startswith(ident)]
+        if not hits:
+            raise DomainError(f"--replay {ident}: no delivery of {rev} to merge has that id")
+        if len(hits) > 1:
+            raise DomainError(f"--replay {ident} is ambiguous: {', '.join(hits[:5])}")
+        actions[hits[0]] = action
+    return [dataclasses.replace(f, entry=dataclasses.replace(f.entry, action=actions[
+        f.entry.delivery])) if f.entry.delivery in actions else f for f in foreign]

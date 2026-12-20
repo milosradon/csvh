@@ -186,6 +186,11 @@ the delivery.
 }
 ```
 
+A snapshot's record holds only `command` and `provenance`. So does a patch's
+(`"command": "patch"`, made when a rebuild replays a delivery as a patch, with
+`"was"` naming the command it had): its delivered change set is its commit
+against its parent.
+
 The record doesn't store values: the delivered keys are in a `.keys.csv`
 next to it, and the values come from the table at that commit. Together
 they rebuild the delivered change set exactly:

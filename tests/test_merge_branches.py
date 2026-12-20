@@ -92,6 +92,29 @@ def test_merge_reports_what_a_snapshot_of_the_other_branch_sets_back(two, run):
     assert code == 1 and "--overrides needs --dry" in err
 
 
+def test_replay_decides_a_snapshot_taken_from_another_branch(two, run):
+    """docs/plan.md, 5d/5e: side took main's state, main changed since: patch or snapshot."""
+    deliver(run, two, "upsert", "id;v\n1;A\n3;c\n", "2024-02-15", "feb.csv")
+    git("checkout", "-q", "side", cwd=two)
+    assert run("snapshot", "--from", "main", "--date", "2024-03-15")[0] == 0
+    snap = max(p.stem for p in (two / ".csvh/deliveries/p").glob("*.json"))
+    git("checkout", "-q", "main", cwd=two)
+    deliver(run, two, "upsert", "id;v\n2;B\n", "2024-03-01", "mar.csv")
+
+    code, _, err = run("merge", "side", "--dry")
+    assert code == 1 and "is a snapshot taken from" in err and "--replay" in err, err
+    code, _, err = run("merge", "side", "--replay", "nope=patch", "--dry")
+    assert code == 1 and "no delivery of side to merge has that id" in err
+    code, _, err = run("merge", "side", "--replay", f"{snap}=keep", "--dry")
+    assert code == 1 and "must be patch or snapshot" in err
+    code, out, err = run("merge", "side", "--replay", f"{snap[:20]}=patch")
+    assert code == 0, err
+    assert run("show")[1] == "id;v\n1;A\n2;B\n3;c\n"            # main's March change stays
+    assert json.loads((two / f".csvh/deliveries/p/{snap}.json").read_text())["command"] == \
+        "patch"
+    assert run("check")[0] == 0
+
+
 def test_fast_forward(two, run):
     git("checkout", "-q", "side", cwd=two)
     deliver(run, two, "upsert", "id;v\n3;c\n", "2024-02-15", "feb.csv")

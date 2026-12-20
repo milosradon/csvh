@@ -408,7 +408,7 @@ A commit's content is always a full state; git stores snapshots. Whether a commi
 - The record stores the command `patch` and provenance as usual: the file name is the table's path, the hash that of the working file's bytes, the label defaults to `edit`. Its delivered change set is its effective change set, so, as for a snapshot, the record needs nothing else; `delivery show` prints the commit's effective change set.
 - The generated message is `patch <table>: +a -d ~u`.
 - On replay (5c, step 4; 5d, step 4) it is merged per cell: base = its old parent, ours = the new parent, theirs = its commit. A cell changed on both sides, or a row edited on one side and deleted on the other, is a conflict and fails the replay.
-- `check` verifies that a patch commit changes only the table and its record, and changes its rows.
+- `check` verifies a patch like every delivery: applying its delivered change set to the parent gives the committed table. A delivery replayed as a patch may change no rows any more, if the new parent has its changes already.
 - A full replacement is not an edit: an extract pasted into the working file is discarded there and delivered with `snapshot --file`, so that it is replayed as a snapshot.
 
 **Several tables: two commands.** They give different histories, so the command states which one is meant:
@@ -683,8 +683,8 @@ csvh will change in ways that older repositories, or older copies of csvh, can't
 14. **Intent** (5e), in steps:
     1. The `action` column in plans (5c): `export` writes `keep`, `rebuild` requires an action on every row and a row for every commit, `drop` replaces deleting the row, `new` marks file rows; `backfill` gives its entries `new`.
     2. Overrides: computed in the replay, printed by `--dry` and `--dry --overrides` of `rebuild`, `backfill` and `merge`, and stored in the rebuild record.
-    3. The actions `patch` and `snapshot` in plans and `--replay` in `csvh merge`, replaying a delivery as a patch, and the refusal of derived snapshots with overrides.
-    4. Patch deliveries: `csvh commit` (one table, and several with `-t` or `--all`), the patch record, its check, `delivery show`, `log`, and its replay in `rebuild` and `merge`.
+    3. The actions `patch` and `snapshot` in plans and `--replay` in `csvh merge`, replaying a delivery as a patch, and the refusal of derived snapshots with overrides. A delivery replayed as a patch gets a patch record, so the patch record comes with this step: its check, `delivery show`, `log`, and its replay in later rebuilds and merges.
+    4. Patch deliveries from the working file: `csvh commit` (one table, and several with `-t` or `--all`).
     5. The pre-commit rule against hand edits; hand edits as warnings in `check` and as `hand edit` in `log`.
     6. Group commits: `csvh group-commit`, and keeping them together in `check`, `export`, `rebuild` and `merge`.
     7. The README, the plugin's references, and the map in CLAUDE.md (7). The breaking changes of 13 are in the CHANGELOG with the steps that make them.

@@ -11,9 +11,10 @@ from itertools import zip_longest
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
-                       RowChange, Summary, changeset_apply, changeset_read, delivery_rebuild,
-                       delivery_record, delivery_snapshot_record, rows_diff, snapshot_read)
+from ..algebra import (PATCH, SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance,
+                       Row, RowChange, Summary, changeset_apply, changeset_read,
+                       delivery_rebuild, delivery_record, delivery_snapshot_record, rows_diff,
+                       rows_diff_to_changeset, snapshot_read)
 from ..csvio import (UTF8, decode, format_line, normalize_encoding, read_csv, read_csv_bytes,
                      to_bytes)
 from .errors import DomainError
@@ -197,13 +198,25 @@ def load_record(repo: Repo, ref: DeliveryRef) -> tuple[DeliveryRecord, tuple | N
 
 
 def delivered(repo: Repo, ref: DeliveryRef) -> tuple[TableSpec, tuple[str, ...], Iterator[Row]]:
-    """Rebuild the delivered change set (or snapshot) of a delivery."""
+    """Rebuild the delivered change set (or snapshot) of a delivery.
+
+    A patch delivered its effective change set: its commit against its parent,
+    with ``_op`` insert, update or delete.
+    """
     spec = repo.spec_at(ref.table, ref.commit)
     if spec is None:
         raise DomainError(f"table {ref.table} is not registered at {ref.commit[:10]}")
     record, keys = load_record(repo, ref)
     blob = repo.content_id(ref.table, ref.commit)
     rows = read_blob(repo, spec.schema, blob, f"{ref.commit[:10]}:{spec.path}")
+    if record.is_patch:
+        parents = gitx.obj_commit_read(repo.git, ref.commit).parents
+        old_blob = repo.content_id(ref.table, parents[0]) if parents else None
+        old = read_blob(repo, spec.schema, old_blob, f"{ref.commit[:10]}^:{spec.path}") \
+            if old_blob else iter(())
+        header, out = rows_diff_to_changeset(spec.schema, rows_diff(spec.schema, old, rows),
+                                             OP_COLUMN)
+        return spec, header, out
     header, out = delivery_rebuild(spec.schema, record, rows, keys, OP_COLUMN)
     return spec, header, out
 
@@ -223,7 +236,8 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
             replayed: Iterable[Row] = rows
         else:
             cs = changeset_read(spec.schema, header, rows, op_column=OP_COLUMN,
-                                forced_op=None if record.command == "apply" else record.command)
+                                forced_op=None if record.command in ("apply", PATCH)
+                                else record.command)
             replayed = changeset_apply(old, cs)
         new = read_blob(repo, spec.schema, repo.content_id(ref.table, ref.commit),
                         f"{ref.commit[:10]}:{spec.path}")

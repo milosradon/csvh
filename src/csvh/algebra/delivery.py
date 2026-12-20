@@ -4,7 +4,10 @@ A delivered change set equals the table state of its commit restricted to the
 delivery's keys and columns (deleted keys carry only the key). The record
 therefore keeps only the command, the columns, the operation(s) and, unless the
 delivery covered every key of the resulting table, the list of keys. A snapshot
-delivery *is* the resulting table, so its record keeps only provenance.
+delivery *is* the resulting table, so its record keeps only provenance. A patch
+delivery is its effective change set (its commit against its parent), so its
+record keeps provenance and, for a delivery a rebuild turned into a patch, the
+command it had (``was``; docs/plan.md, 5e).
 
 Records carry no version of their own: they are in the edition of the commit
 that holds them (docs/plan.md, section 13).
@@ -25,6 +28,7 @@ from .schema import Key, Row, Schema
 
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SNAPSHOT = "snapshot"
+PATCH = "patch"
 ALL_KEYS = "all"
 LISTED_KEYS = "listed"
 
@@ -46,16 +50,21 @@ class Provenance:
 
 @dataclass(frozen=True)
 class DeliveryRecord:
-    command: str                     # apply, insert, update, upsert, delete, snapshot
+    command: str                     # apply, insert, update, upsert, delete, snapshot, patch
     provenance: Provenance
     columns: tuple[str, ...] = ()    # change-set columns, canonical order
     op: str | None = None            # the single operation, None if mixed
     keys: str = ALL_KEYS             # ALL_KEYS or LISTED_KEYS (a keys file exists)
     had_op_column: bool = False
+    was: str = ""                    # patch: the command it had before a rebuild made it one
 
     @property
     def is_snapshot(self) -> bool:
         return self.command == SNAPSHOT
+
+    @property
+    def is_patch(self) -> bool:
+        return self.command == PATCH
 
     @property
     def name(self) -> str:
@@ -73,7 +82,10 @@ class DeliveryRecord:
             d["provenance"]["as_of"] = self.provenance.as_of
         if self.provenance.from_commit:
             d["provenance"]["from"] = self.provenance.from_commit
-        if not self.is_snapshot:
+        if self.is_patch:
+            if self.was:
+                d["was"] = self.was
+        elif not self.is_snapshot:
             d.update(columns=list(self.columns), op=self.op, keys=self.keys,
                      had_op_column=self.had_op_column)
         return d
@@ -85,6 +97,8 @@ class DeliveryRecord:
                           p.get("encoding", "utf-8"), p.get("as_of", ""), p.get("from", ""))
         if d["command"] == SNAPSHOT:
             return cls(SNAPSHOT, prov)
+        if d["command"] == PATCH:
+            return cls(PATCH, prov, was=d.get("was", ""))
         return cls(d["command"], prov, tuple(d["columns"]), d.get("op"), d["keys"],
                    bool(d.get("had_op_column")))
 
@@ -159,13 +173,24 @@ def delivery_snapshot_record(provenance: Provenance) -> DeliveryRecord:
     return DeliveryRecord(SNAPSHOT, provenance)
 
 
+def delivery_as_patch(record: DeliveryRecord) -> DeliveryRecord:
+    """The record of a delivery replayed as a patch: same provenance, the old command in was."""
+    if record.is_patch:
+        return record
+    return DeliveryRecord(PATCH, record.provenance, was=record.command)
+
+
 def delivery_rebuild(schema: Schema, record: DeliveryRecord, result: Iterable[Row],
                       keys_file: tuple[tuple[str, ...], Iterable[Row]] | None = None,
                       op_column: str = "_op") -> tuple[tuple[str, ...], Iterator[Row]]:
     """Rebuild the delivered change set (or snapshot) from the commit's table state.
 
     The non-key values of delete rows are not kept, so they come back empty.
+    A patch is the diff of its commit against its parent, so it isn't rebuilt here.
     """
+    if record.is_patch:
+        raise SchemaError(f"delivery {record.name} is a patch: its change set needs the "
+                          f"parent state")
     if record.is_snapshot:
         return schema.columns, iter(result)
 

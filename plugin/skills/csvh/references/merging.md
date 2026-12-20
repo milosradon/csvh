@@ -33,7 +33,13 @@ merged supplier-y (commit 9e8d7c6b5a)
 - A failure (a strict check, a cell changed by hand on both sides) stops
   before anything changes, naming the delivery, key and reason. Fix the data
   on one branch first.
-- `--dry` shows what would happen.
+- `--dry` shows what would happen, including each replayed delivery's
+  **overrides** (what it sets back of this branch's changes; `--dry
+  --overrides` lists them as csv).
+- A `snapshot --from` delivery of the branch that sets back this branch's
+  changes stops the merge. Decide with `--replay ID=patch` (keep only the
+  cells it changed) or `--replay ID=snapshot` (take its rows anyway); ID is
+  the delivery's name or a unique prefix, and the option repeats.
 
 A plain `git merge` of such a branch would leave its deliveries off the
 first-parent line. The post-merge hook warns right away, `csvh check`

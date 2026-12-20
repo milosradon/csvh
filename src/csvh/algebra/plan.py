@@ -17,7 +17,7 @@ DELIVERY_SOURCE = "delivery:"
 COMMIT_SOURCE = "commit:"
 
 KEEP, DROP, NEW_ENTRY = "keep", "drop", "new"
-PATCH_ACTION, SNAPSHOT_ACTION = "patch", "snapshot"      # planned (docs/plan.md, 5e)
+PATCH_ACTION, SNAPSHOT_ACTION = "patch", "snapshot"      # docs/plan.md, 5e
 ACTIONS = (KEEP, PATCH_ACTION, SNAPSHOT_ACTION, DROP, NEW_ENTRY)
 
 
@@ -49,14 +49,13 @@ class PlanEntry:
         if self.action not in ACTIONS:
             return f"unknown action {self.action!r} (allowed: {', '.join(ACTIONS)})" \
                 if self.action else f"the action is empty (allowed: {', '.join(ACTIONS)})"
-        if self.action in (PATCH_ACTION, SNAPSHOT_ACTION):
-            return f"the action {self.action} is not supported yet"
         if self.commit is not None:
             return None if self.action == KEEP else \
                 f"{self.source} isn't a delivery: its action can only be keep"
         if self.delivery is not None:
-            return None if self.action in (KEEP, DROP) else \
-                f"{self.source} is an existing delivery: its action can be keep or drop"
+            return None if self.action in (KEEP, PATCH_ACTION, SNAPSHOT_ACTION, DROP) else \
+                f"{self.source} is an existing delivery: its action can be keep, patch, " \
+                f"snapshot or drop"
         return None if self.action == NEW_ENTRY else \
             f"{self.source} is a file: its action can only be new"
 

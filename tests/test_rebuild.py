@@ -180,8 +180,7 @@ def test_moving_redating_and_dropping_deliveries(hist, run, tmp_path, monkeypatc
      "in the future"),
     (lambda r: r[1].update(action=""), "line 3: the action is empty"),
     (lambda r: r[1].update(action="move"), "line 3: unknown action 'move'"),
-    (lambda r: r[1].update(action="new"), "is an existing delivery: its action can be keep or drop"),
-    (lambda r: r[1].update(action="patch"), "the action patch is not supported yet"),
+    (lambda r: r[1].update(action="new"), "is an existing delivery: its action can be keep, patch"),
     (lambda r: r[3].update(action="drop"), "isn't a delivery: its action can only be keep"),
     (lambda r: r.append(dict(r[1], source="ex/feb.csv")), "is a file: its action can only be new"),
 ])
@@ -238,6 +237,68 @@ def test_backfill_reports_overrides_too(hist, run):
     code, out, err = run("backfill", "--manifest", "m.csv", "--dry", "--overrides")
     assert code == 0, err
     assert [r["_kind"] for r in rows(out)] == ["cell", "restore", "delete"]
+
+
+def test_action_patch_replays_a_delivery_per_cell(hist, run, tmp_path, monkeypatch):
+    """docs/plan.md, 5e: the Feb snapshot keeps only its own changes on the new base."""
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;Q;x\n4;d;x\n")   # 2 renamed, 4 new
+    plan = rows(export(run)) + [{"date": "2024-02-15", "table": "p", "source": "ex/x.csv",
+                                 "action": "new", "label": ""}]
+    feb = plan[1]
+    code, out, err = run("history", "rebuild", "--plan", write_plan(hist, plan_text(plan)),
+                         "--dry")
+    assert code == 0, err
+    assert f"    overrides {feb['source']}: +0 -1 ~1" in out          # as a snapshot
+
+    feb["action"] = "patch"
+    code, out, err = run("history", "rebuild", "--plan", write_plan(hist, plan_text(plan)),
+                         "--clone", str(tmp_path / "c"))
+    assert code == 0, err
+    assert f"{feb['source']}  patched  +1 -0 ~1" in out and "overrides" not in out
+    c = tmp_path / "c"
+    assert (c / "p.csv").read_text() == "id;v;w\n1;A;HAND\n2;Q;y\n3;c;x\n4;d;x\n"
+    name = feb["source"].removeprefix("delivery:")
+    record = json.loads((c / f".csvh/deliveries/p/{name}.json").read_text())
+    assert record["command"] == "patch" and record["was"] == "snapshot"
+    assert "columns" not in record
+    monkeypatch.chdir(c)
+    assert run("check")[0] == 0
+    assert run("delivery", "show", name)[1] == "id;v;w;_op\n1;A;x;update\n3;c;x;insert\n"
+    assert f"(delivery {name})" in run("log")[1]
+    # a later rebuild replays the patch record per cell again, and patch on it is a no-op
+    plan = rows(export(run))
+    assert run("history", "rebuild", "--plan", write_plan(c, plan_text(plan)), "--dry")[0] == 0
+
+
+def test_action_snapshot_needs_a_snapshot_delivery(hist, run, tmp_path):
+    plan = rows(export(run))
+    plan[2]["action"] = "snapshot"                                    # the March upsert
+    code, _, err = run("history", "rebuild", "--plan", write_plan(hist, plan_text(plan)),
+                       "--dry")
+    assert code == 1 and "is a upsert delivery, not a snapshot" in err, err
+
+
+def test_a_snapshot_from_another_state_with_overrides_needs_a_decision(hist, run, tmp_path):
+    """docs/plan.md, 5e: snapshot --from is derived, so its overrides aren't taken silently."""
+    assert run("snapshot", "--from", "HEAD")[0] == 0          # the table's own state, again
+    (hist / "ex" / "x.csv").write_text("id;v;w\n1;a;x\n2;Q;x\n4;d;x\n")
+    plan = rows(export(run)) + [{"date": "2024-02-15", "table": "p", "source": "ex/x.csv",
+                                 "action": "new", "label": ""}]
+    plan[1]["action"] = "patch"                                # Feb: keep only its own cells
+    derived = plan[4]
+    code, _, err = run("history", "rebuild", "--plan", write_plan(hist, plan_text(plan)),
+                       "--dry")
+    assert code == 1, err
+    assert f"{derived['source']} is a snapshot taken from" in err
+    assert "decide how to replay it: action patch or snapshot" in err
+    for action, table in (("snapshot", "id;v;w\n1;A;HAND\n2;b;y\n3;c;x\n"),
+                          ("patch", "id;v;w\n1;A;HAND\n2;Q;y\n3;c;x\n4;d;x\n")):
+        derived["action"] = action
+        clone = tmp_path / action
+        code, out, err = run("history", "rebuild", "--plan",
+                             write_plan(hist, plan_text(plan)), "--clone", str(clone))
+        assert code == 0, err
+        assert (clone / "p.csv").read_text() == table
 
 
 def test_export_writes_keep_and_rebuild_needs_the_action_column(hist, run, tmp_path):

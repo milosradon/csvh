@@ -16,7 +16,10 @@ Per table of the plan:
 From the first change on, every commit is rewritten; its table content is
 replayed (``algebra.replay``) and the delivery records follow. Every replayed
 delivery reports its overrides (``algebra.overrides``): what it sets back of
-the rewrite before it.
+the rewrite before it. A delivery with the action ``patch`` is replayed as a
+patch (its commit merged per cell) and gets a patch record; a snapshot taken
+with ``snapshot --from`` that has overrides needs the action ``patch`` or
+``snapshot`` (docs/plan.md, 5e).
 
 ``csvh merge`` (section 5d) adds *foreign* entries: deliveries and hand edits
 of another branch. They are placed like new entries and replayed from their
@@ -33,8 +36,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (DROP, DeliveryRecord, DeliveryReplay, Override, OverrideCount, PlanEntry,
-                       Provenance, ReplayError, Row, Summary, rows_overrides, date_format, date_utc, delivery_name, delivery_rebuild,
+from ..algebra import (DROP, KEEP, PATCH_ACTION, SNAPSHOT_ACTION, DeliveryRecord, DeliveryReplay, Override, OverrideCount, PlanEntry,
+                       Provenance, ReplayError, Row, Summary, date_format, date_utc,
+                       delivery_as_patch, delivery_name, delivery_rebuild, rows_overrides,
                        delivery_snapshot_record, plan_keep, replay_edit, rows_diff)
 from ..csvio import UTF8, to_bytes
 from ..gitx import Ident, LogEntry
@@ -45,8 +49,8 @@ from .plan import plan_history
 from .registry import TableSpec
 from .repo import ORIGINALS, Repo
 
-NEW, MOVED, REDATED, DROPPED, REPLAYED, MERGED = ("new", "moved", "redated", "dropped",
-                                                 "replayed", "merged")
+NEW, MOVED, REDATED, DROPPED, REPLAYED, MERGED, PATCHED = (
+    "new", "moved", "redated", "dropped", "replayed", "merged", "patched")
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,7 @@ class _Table:
     spec: TableSpec
     roles: dict[str, _Item]                                   # kept old commit -> item
     redated: dict[str, _Item] = field(default_factory=dict)  # kept deliveries with a new date
+    patched: set[str] = field(default_factory=set)  # kept deliveries that become patches
     gone: list[tuple[str, str, str]] = field(default_factory=list)  # (commit, name, date)
 
 
@@ -190,6 +195,14 @@ class _Engine:
                     raise DomainError(f"{where}: {old_entry.source} isn't a delivery and can't "
                                       f"be moved (its date is {old_entry.date})")
                 e = dataclasses.replace(e, source=old_entry.source)
+                if e.action in (PATCH_ACTION, SNAPSHOT_ACTION):
+                    record = self._record(spec, commit, old_entry.delivery or "")
+                    if e.action == SNAPSHOT_ACTION and not record.is_snapshot:
+                        raise DomainError(f"{where}: {e.source} is a {record.command} "
+                                          f"delivery, not a snapshot: its action can't be "
+                                          f"snapshot")
+                    if e.action == PATCH_ACTION and record.is_patch:
+                        e = dataclasses.replace(e, action=KEEP)      # it is one already
                 items.append(_Item(e, commit, old_entry.delivery is not None))
             else:
                 if not (self.plan_dir / e.source).is_file():
@@ -230,6 +243,8 @@ class _Engine:
                 if it.is_delivery and date_utc(it.entry.date) != date_utc(
                         old_dates[it.commit]):         # type: ignore[index]
                     table.redated[it.commit] = it      # type: ignore[index]
+                if it.entry.action == PATCH_ACTION:
+                    table.patched.add(it.commit)       # type: ignore[arg-type]
                 continue
             nxt = next((self.pos[s.commit] for s, kk in zip(seq[j + 1:], keep[j + 1:])
                         if kk), len(self.chain))       # type: ignore[index]
@@ -267,7 +282,7 @@ class _Engine:
 
     def run(self) -> Rebuilt:
         changes = set(self.inserts) | self.removed | {
-            self.pos[c] for t in self.tables.values() for c in t.redated}
+            self.pos[c] for t in self.tables.values() for c in (*t.redated, *t.patched)}
         for t in self.tables.values():
             for c, name, date in t.gone:
                 if self.pos[c] in self.removed:
@@ -340,6 +355,17 @@ class _Engine:
                 rows.append(o)
         return (count if count else None), rows
 
+    def _refuse_derived(self, record: DeliveryRecord, action: str, ov: OverrideCount | None,
+                        source: str) -> None:
+        """A snapshot taken from another state sets back the rewrite: the plan must decide."""
+        p = record.provenance
+        if ov and record.is_snapshot and p.from_commit and action == KEEP:
+            raise ReplayError(
+                f"{source} is a snapshot taken from {p.from_commit[:10]} (snapshot --from), "
+                f"and replayed here it sets back what the rewrite changed (overrides {ov}); "
+                f"decide how to replay it: action patch or snapshot in the plan "
+                f"(csvh merge: --replay ID=patch|snapshot)")
+
     def _parent_content(self, table: str, commit: str) -> str | None:
         """The table's content in the first parent of commit."""
         parents = gitx.obj_commit_read(self.git, commit).parents
@@ -363,11 +389,30 @@ class _Engine:
         if original is not None:
             self.overlay[f"{ORIGINALS}/{spec.name}/{name}.csv"] = original
 
-    def _replay_delivery(self, spec: TableSpec, commit: str, name: str, as_of: str | None
-                         ) -> tuple[str, DeliveryRecord, tuple | None]:
-        """Replay an existing delivery on the current state: (blob, record, keys file)."""
+    def _record(self, spec: TableSpec, commit: str, name: str) -> DeliveryRecord:
+        ref = DeliveryRef(spec.name, name, f"{record_dir(spec.name)}/{name}.json", commit)
+        return load_record(self.repo, ref)[0]
+
+    def _replay_delivery(self, spec: TableSpec, commit: str, name: str, as_of: str | None,
+                         as_patch: bool = False) -> tuple[str, DeliveryRecord, tuple | None]:
+        """Replay an existing delivery on the current state: (blob, record, keys file).
+
+        A patch (or a delivery replayed ``as_patch``) is merged per cell: base =
+        its old parent, ours = the current state, theirs = its commit.
+        """
         ref = DeliveryRef(spec.name, name, f"{record_dir(spec.name)}/{name}.json", commit)
         record, keys = load_record(self.repo, ref)
+        if as_patch:
+            record = delivery_as_patch(record)
+        if record.is_patch:
+            if as_of is not None:
+                record = dataclasses.replace(
+                    record, provenance=dataclasses.replace(record.provenance, as_of=as_of))
+            blob = self._write(spec, replay_edit(
+                spec.schema, self._rows(spec, self._parent_content(spec.name, commit)),
+                self._rows(spec, self.cur[spec.name]),
+                self._rows(spec, self.repo.content_id(spec.name, commit))))
+            return blob, record, None
         header, delivered = delivery_rebuild(
             spec.schema, record, self._rows(spec, self.repo.content_id(spec.name, commit)), keys)
         if as_of is not None:
@@ -414,9 +459,16 @@ class _Engine:
                 if name in self.names[spec.name]:
                     raise DomainError(f"a delivery named {name} exists already")
                 self.names[spec.name].add(name)
-                blob, record, keys = self._replay_delivery(spec, it.commit, name, None)
-                ov, ov_rows = self._overrides(spec, self._parent_content(spec.name, it.commit),
-                                              before, blob)
+                if e.action == SNAPSHOT_ACTION and not self._record(spec, it.commit,
+                                                                     name).is_snapshot:
+                    raise ReplayError(f"{e.source} is not a snapshot delivery: it can't be "
+                                      f"replayed as a snapshot")
+                blob, record, keys = self._replay_delivery(spec, it.commit, name, None,
+                                                           e.action == PATCH_ACTION)
+                if not record.is_patch:
+                    ov, ov_rows = self._overrides(
+                        spec, self._parent_content(spec.name, it.commit), before, blob)
+                    self._refuse_derived(record, e.action, ov, e.source)
                 original = self.repo.objects.object_id(
                     f"{it.commit}:{ORIGINALS}/{spec.name}/{name}.csv")
                 self._record_files(spec, name, record, keys, original)
@@ -427,9 +479,12 @@ class _Engine:
             else:                                      # a moved delivery
                 old_name = e.delivery or ""
                 was = f"delivery:{old_name}"
-                blob, record, keys = self._replay_delivery(spec, it.commit, old_name, e.date)
-                ov, ov_rows = self._overrides(spec, self._parent_content(spec.name, it.commit),
-                                              before, blob)
+                blob, record, keys = self._replay_delivery(spec, it.commit, old_name, e.date,
+                                                           e.action == PATCH_ACTION)
+                if not record.is_patch:
+                    ov, ov_rows = self._overrides(
+                        spec, self._parent_content(spec.name, it.commit), before, blob)
+                    self._refuse_derived(record, e.action, ov, e.source)
                 name = self._name(spec.name, record)
                 original = self.repo.objects.object_id(
                     f"{it.commit}:{ORIGINALS}/{spec.name}/{old_name}.csv")
@@ -437,7 +492,7 @@ class _Engine:
                 summary = self._summary(spec, before, blob)
                 info = gitx.obj_commit_read(self.git, it.commit)
                 message, author, committer = info.message, info.author, info.committer
-                action = MOVED
+                action = PATCHED if e.action == PATCH_ACTION else MOVED
         except (CsvhError, OSError) as err:
             if it.foreign:
                 subject = (gitx.obj_commit_read(self.git, it.commit).message
@@ -485,13 +540,16 @@ class _Engine:
             try:
                 if it is None:
                     content = before                   # not a commit of this table
-                elif before == blob_p and redate is None:
+                elif before == blob_p and redate is None and c not in t.patched:
                     content = blob_c                   # same base: unchanged
                 elif it.is_delivery:
                     old_name = it.entry.delivery or ""
                     content, record, keys = self._replay_delivery(
-                        spec, c, old_name, redate.entry.date if redate else None)
-                    ov, ov_rows = self._overrides(spec, blob_p, before, content)
+                        spec, c, old_name, redate.entry.date if redate else None,
+                        c in t.patched)
+                    if not record.is_patch:
+                        ov, ov_rows = self._overrides(spec, blob_p, before, content)
+                        self._refuse_derived(record, it.entry.action, ov, it.entry.source)
                     name_now = self._name(name, record) if redate else old_name
                     original = self.repo.objects.object_id(
                         f"{c}:{ORIGINALS}/{name}/{old_name}.csv")
@@ -518,8 +576,8 @@ class _Engine:
             if cspec is not None:
                 changes[cspec.path] = content
             self.cur[name] = content
-            if it is not None and (content != blob_c or redate or ov):
-                action = REDATED if redate else REPLAYED
+            if it is not None and (content != blob_c or redate or ov or c in t.patched):
+                action = PATCHED if c in t.patched else REDATED if redate else REPLAYED
                 src = it.entry.source if not redate else f"delivery:{name_now}"
                 self.steps.append(Step(name, it.entry.date, src, action,
                                        self._summary(spec, before, content),
@@ -529,7 +587,7 @@ class _Engine:
         parents = ((parent,) if parent else ()) + info.parents[1:]
         new = gitx.obj_commit_write(self.git, tree, parents, info.message, author, committer)
         for s in self.steps:
-            if s.commit == "" and s.action in (REDATED, REPLAYED):
+            if s.commit == "" and s.action in (REDATED, REPLAYED, PATCHED):
                 s.commit = new
         return new
 

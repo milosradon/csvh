@@ -539,9 +539,15 @@ def cmd_merge_registry(args) -> int:
 def cmd_merge(args) -> int:
     _require_dry(args)
     repo = _repo()
+    replay = {}
+    for item in args.replay:
+        ident, sep, action = item.partition("=")
+        if not sep or not ident or not action:
+            raise CsvhError(f"--replay {item}: expected ID=patch or ID=snapshot")
+        replay[ident] = action
     r = wf.merge(repo, args.rev, clone=Path(args.clone) if args.clone else None, dry=args.dry,
                  message=args.message, install_command=install_command(),
-                 detail=args.overrides)
+                 detail=args.overrides, replay=replay)
     if args.overrides:
         return _print_overrides(args, repo, r.rebuilt.steps if r.rebuilt else [])
     if r.status == "up to date":
@@ -821,6 +827,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry", action="store_true", help="replay everything and show the "
                                                       "effect; write nothing")
     overrides_option(s)
+    s.add_argument("--replay", action="append", default=[], metavar="ID=ACTION",
+                   help="replay REV's delivery ID as a patch (its changed cells only) or "
+                        "confirm it as a snapshot; needed for a snapshot --from delivery that "
+                        "sets back what this branch changed (see docs/plan.md, 5e); repeatable")
     s.add_argument("-m", "--message", help="message of the merge commit")
 
     s = cmd("resolve", cmd_resolve,
