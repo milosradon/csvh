@@ -42,7 +42,7 @@ def test_conflict_table_roundtrip():
 
 def commit_table(repo, text, msg):
     (repo / "data/people.csv").write_text(text)
-    git("commit", "-qam", msg, cwd=repo)
+    git("commit", "--no-verify", "-qam", msg, cwd=repo)
 
 
 def branches(repo, ours, theirs):

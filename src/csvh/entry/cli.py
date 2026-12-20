@@ -458,11 +458,12 @@ def cmd_compare(args) -> int:
 
 
 def cmd_check(args) -> int:
-    problems = wf.check(_repo(), args.revs)
-    for p in problems:
+    found = wf.check(_repo(), args.revs)
+    for p in found:
         print(p, file=sys.stderr)
+    problems = [p for p in found if not p.warning]
     if not problems:
-        print("ok")
+        print("ok")                    # warnings went to stderr; stdout stays "ok"
         return EXIT_OK
     return EXIT_CONSTANT if any(p.constant for p in problems) else EXIT_ERROR
 
@@ -618,7 +619,8 @@ def cmd_hook(args) -> int:
         problems = wf.pre_commit(repo)
     elif args.name == "pre-push":
         remote = args.args[0] if args.args else "origin"
-        problems = wf.pre_push(repo, remote, sys.stdin.read().splitlines())
+        problems = [p for p in wf.pre_push(repo, remote, sys.stdin.read().splitlines())
+                    if not p.warning]
     else:
         print(f"csvh: unknown hook {args.name}", file=sys.stderr)
         return EXIT_USAGE

@@ -116,3 +116,26 @@ def test_a_patch_keeps_only_its_cells_when_a_snapshot_is_inserted_before_it(two,
     assert code == 0, err
     assert "overrides" not in out
     assert (tmp_path / "c" / "p.csv").read_text() == "id;v\n1;A\n2;B\n3;c\n"
+
+
+def test_a_plain_git_commit_of_changed_rows_is_refused(two, run):
+    """docs/plan.md, 5e: edits go through csvh commit; a hand edit needs --no-verify."""
+    (two / "p.csv").write_text("id;v\n1;A\n2;b\n")
+    p = git("commit", "-qam", "plain", cwd=two, check=False)
+    assert p.returncode != 0
+    assert "a plain commit of changed rows is a hand edit" in p.stderr
+    assert "csvh commit -t p" in p.stderr
+    # unrelated commits and csvh's own commits pass the hook
+    (two / "notes.txt").write_text("x\n")
+    git("add", "notes.txt", cwd=two)
+    git("commit", "-qm", "notes", cwd=two)
+    assert run("commit")[0] == 0
+
+    (two / "q.csv").write_text("id;v\n1;a\n2;HAND\n")
+    git("commit", "--no-verify", "-qam", "by hand", cwd=two)
+    code, out, err = run("check")
+    assert code == 0 and out == "ok\n"
+    assert "q: warning: hand edit: rows changed without a delivery record" in err
+    assert "(hand edit)" in run("log", "-t", "q")[1].splitlines()[0]
+    out = json.loads(run("log", "-t", "q", "--format", "json")[1])
+    assert out[0]["kind"] == "hand edit"

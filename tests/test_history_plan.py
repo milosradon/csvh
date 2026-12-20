@@ -30,7 +30,7 @@ def test_export_lists_deliveries_and_other_commits_of_the_table(repo, run, monke
     git("add", "other.txt", cwd=repo)
     git("commit", "-q", "-m", "other", cwd=repo)
     (repo / "data/people.csv").write_text("id;name;age\n1;a;12\n")
-    git("commit", "-qam", "hand edit", cwd=repo)
+    git("commit", "--no-verify", "-qam", "hand edit", cwd=repo)
     edit = sha(repo)
 
     code, out, err = run("history", "export")

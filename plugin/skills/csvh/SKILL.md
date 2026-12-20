@@ -66,7 +66,8 @@ If there is no `.git` but there is `.csvh/git`, the repository is
 5. **Verify before committing an edit**: `csvh diff` shows exactly which
    rows and cells changed. Commit it with `csvh commit`, not plain git: it
    becomes a patch delivery, which a later rebuild or merge replays cell by
-   cell.
+   cell. The pre-commit hook refuses a plain `git commit` of changed rows;
+   don't get past it with `--no-verify` unless the user asks for a hand edit.
 6. **Never write conflict markers** into a table. Merge conflicts are decided
    in `.csvh/conflicts/<table>.csv` and applied with `csvh resolve`.
 7. Prefer a delivery over a hand edit when the change comes from a file

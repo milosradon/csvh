@@ -34,7 +34,7 @@ def hist(tmp_path, monkeypatch, run):
     (d / "ex" / "mar.csv").write_text("id;w\n2;y\n")
     assert run("upsert", "--file", "ex/mar.csv", "--date", "2024-03-31")[0] == 0
     (d / "p.csv").write_text("id;v;w\n1;A;HAND\n2;b;y\n3;c;x\n")
-    git("commit", "-qam", "hand edit", cwd=d)
+    git("commit", "--no-verify", "-qam", "hand edit", cwd=d)
     (d / "code.py").write_text("v3\n")
     git("commit", "-qam", "work 3", cwd=d)
     return d

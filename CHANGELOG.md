@@ -6,6 +6,15 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Breaking
+- The pre-commit hook refuses a plain `git commit` that changes a table's rows without a delivery record: deliver edits with `csvh commit` (docs/plan.md, 5e). `git commit --no-verify` still makes such a commit, a hand edit. Merge commits are left to the merge guard.
+- `csvh log` calls commits without a delivery record `hand edit` instead of `edit`, also in `--format json` (`kind`).
+
+### Added
+- `csvh check` lists hand edits as warnings on stderr: they don't change its exit code or its `ok`, and don't stop the pre-push hook.
+
 ## [0.3.1]
 
 ### Added

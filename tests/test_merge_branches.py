@@ -153,10 +153,10 @@ def test_strict_failure_aborts_without_changes(two, run):
 
 def test_cell_changed_by_hand_on_both_sides_aborts(two, run):
     (two / "p.csv").write_text("id;v\n1;MAIN\n2;b\n")
-    git("commit", "-qam", "main hand edit", cwd=two)
+    git("commit", "--no-verify", "-qam", "main hand edit", cwd=two)
     git("checkout", "-q", "side", cwd=two)                # later than main's: in place
     (two / "p.csv").write_text("id;v\n1;SIDE\n2;b\n")
-    git("commit", "-qam", "side hand edit", cwd=two)
+    git("commit", "--no-verify", "-qam", "side hand edit", cwd=two)
     git("checkout", "-q", "main", cwd=two)
     code, _, err = run("merge", "side")
     assert code == 1 and "conflict" in err and "column v" in err
@@ -277,7 +277,7 @@ def test_plain_git_merge_with_deliveries_is_refused(two, run):
 def test_plain_git_merge_with_hand_edits_only_is_fine(two, run):
     git("checkout", "-q", "side", cwd=two)
     (two / "p.csv").write_text("id;v\n1;a\n2;SIDE\n")
-    git("commit", "-qam", "side hand edit", cwd=two)
+    git("commit", "--no-verify", "-qam", "side hand edit", cwd=two)
     git("checkout", "-q", "main", cwd=two)
     deliver(run, two, "upsert", "id;v\n3;c\n", "2024-02-15", "m.csv")
     git("merge", "--no-edit", "side", cwd=two)

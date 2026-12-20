@@ -9,6 +9,7 @@ from ..algebra import Schema
 from ..store import canonical_bytes
 from .deliveries import DeliveryRef, verify
 from .errors import EditionError
+from .history import record_dir
 from .merge import merge_missing
 from .rebuilds import REBUILDS, check_record, rebuild_records
 from .repo import DELIVERIES, Repo
@@ -20,9 +21,10 @@ class Problem:
     table: str
     message: str
     constant: bool = False
+    warning: bool = False     # reported, but not a failure (hand edits)
 
     def __str__(self) -> str:
-        return f"{self.where} {self.table}: {self.message}"
+        return f"{self.where} {self.table}: {'warning: ' if self.warning else ''}{self.message}"
 
 
 def blob_problem(schema: Schema, data: bytes, source: str) -> str | None:
@@ -72,6 +74,38 @@ def check_commits(repo: Repo, revs: list[str]) -> list[Problem]:
         problems += check_deliveries(repo, revs)
     problems += check_rebuilds(repo, revs)
     problems += check_merges(repo, revs)
+    problems += check_hand_edits(repo, revs)
+    return problems
+
+
+HAND_EDIT_HINT = ("deliver edits with 'csvh commit' (see docs/plan.md, 5e); a rebuild or "
+                  "merge replays this commit per cell")
+
+
+def check_hand_edits(repo: Repo, revs: list[str]) -> list[Problem]:
+    """Warnings for commits that changed a table's rows without a delivery record.
+
+    Merge commits are left to the merge guard; a table's first commit (its
+    ``create``) and commits that keep its content (``mv``) aren't edits.
+    """
+    problems: list[Problem] = []
+    added = gitx.hist_added_paths(repo.git, revs, DELIVERIES, first_parent=False)
+    for e in gitx.git_log(repo.git, *(revs or ["HEAD"]), first_parent=False):
+        if len(e.parents) != 1:
+            continue
+        try:
+            reg, preg = repo.registry_at(e.commit), repo.registry_at(e.parents[0])
+        except CsvhError:
+            continue
+        records = added.get(e.commit, [])
+        for name in reg.tables.keys() & preg.tables.keys():
+            if repo.content_id(name, e.commit) == repo.content_id(name, e.parents[0]):
+                continue
+            if any(p.startswith(record_dir(name) + "/") and p.endswith(".json")
+                   for p in records):
+                continue
+            problems.append(Problem(e.commit[:10], name, f"hand edit: rows changed without a "
+                                    f"delivery record; {HAND_EDIT_HINT}", warning=True))
     return problems
 
 
@@ -165,6 +199,7 @@ def check_staged(repo: Repo) -> list[Problem]:
             for msg in old.tables[name].constant_changes(reg.tables[name]):
                 problems.append(Problem("staged", name, msg, constant=True))
     problems += merge_in_progress_problems(repo)
+    problems += staged_hand_edits(repo, reg, head)
     for spec in reg.tables.values():
         if repo.has_conflicts(spec):
             problems.append(Problem("staged", spec.name,
@@ -175,4 +210,32 @@ def check_staged(repo: Repo) -> list[Problem]:
         msg = blob_problem(spec.schema, repo.objects.blob(blob) or b"", f"staged {spec.path}")
         if msg:
             problems.append(Problem("staged", spec.name, msg))
+    return problems
+
+
+def staged_hand_edits(repo: Repo, reg, head: str | None) -> list[Problem]:
+    """Tables whose staged rows differ from HEAD without a new delivery record (pre-commit).
+
+    Edits go through ``csvh commit``; csvh's own commits stage a record. A
+    merge being concluded is left to the merge guard.
+    """
+    if head is None or gitx.repo_path(repo.git, "MERGE_HEAD").exists():
+        return []
+    old = repo.registry_at(head)
+    added = set(gitx.run_text(repo.git, "diff", "--cached", "--name-only", "--diff-filter=A",
+                              "--no-renames", "HEAD", "--", DELIVERIES).split("\n"))
+    problems = []
+    for spec in reg.tables.values():
+        if spec.name not in old.tables:
+            continue                                   # created by this commit
+        staged = gitx.index_blob_id(repo.git, spec.path)
+        before = repo.content_id(spec.name, head)
+        if staged is None or before is None or staged == before:
+            continue
+        if any(p.startswith(record_dir(spec.name) + "/") and p.endswith(".json") for p in added):
+            continue
+        problems.append(Problem("staged", spec.name,
+                                f"a plain commit of changed rows is a hand edit: deliver it "
+                                f"with 'csvh commit -t {spec.name}' (see docs/plan.md, 5e); "
+                                f"'git commit --no-verify' makes it anyway"))
     return problems

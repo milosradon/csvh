@@ -36,7 +36,7 @@ csvh snapshot --file export.csv          # its first rows: a delivery, one commi
 # edit by hand, then:
 csvh status                              # changed rows, per table
 csvh diff                                # ~ sku=B-200  price: 0.40 -> 0.42
-git commit -am "Bolt price correction"
+csvh commit -m "Bolt price correction"   # the edit as a patch delivery
 
 # or apply a delivered file as one commit:
 csvh upsert --file week10.csv --dry      # check and show the effect

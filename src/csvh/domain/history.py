@@ -44,10 +44,11 @@ class TableState:
             and self.parent_blob in (None, empty)
 
     def kind(self, empty: str) -> str:
-        """``delivery``, ``create`` (the table appears without rows) or ``edit``."""
+        """``delivery``, ``create`` (the table appears without rows) or ``hand edit``
+        (rows changed without a delivery record, docs/plan.md 5e)."""
         if self.delivery:
             return "delivery"
-        return "create" if self.parent_blob is None and self.blob == empty else "edit"
+        return "create" if self.parent_blob is None and self.blob == empty else "hand edit"
 
 
 def empty_id(repo: Repo, spec: TableSpec) -> str:

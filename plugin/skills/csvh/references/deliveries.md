@@ -134,6 +134,10 @@ delivered 20261220T090000Z-afa4d4-edit to prices as a patch: +0 -0 ~1 (commit 53
   changed carry over, and a cell changed on both sides fails the replay.
 - A full extract pasted into the working file is not an edit: deliver it
   with `snapshot --file`.
+- A plain `git commit` of changed rows is refused by the pre-commit hook.
+  `git commit --no-verify` still makes it: a **hand edit**, without a record.
+  `csvh check` lists hand edits as warnings (exit code 0), `csvh log` shows
+  them as `hand edit`, and rebuilds and merges replay them like patches.
 
 ## Building a history from old extracts: backfill
 

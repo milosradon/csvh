@@ -80,7 +80,7 @@ def test_diff_views_and_git_diff(repo, run):
         [{"column": "age", "old": "10", "new": "11"}]
     gd = git("diff", cwd=repo).stdout
     assert "csvh diff data/people.csv" in gd and "~ id=1  age: 10 -> 11" in gd
-    git("commit", "-qam", "edit", cwd=repo)
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
     assert run("diff", "HEAD~1", "HEAD", "--summary")[1] == "+1 -1 ~1\n"
 
 
@@ -95,7 +95,7 @@ def test_invalid_working_file_status_and_commit(repo, run):
 
 def test_log_show_trace_timeline(repo, run):
     (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n3;c;30\n")
-    git("commit", "-qam", "edit", cwd=repo)
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
     log = run("log", "--changes")[1].splitlines()
     assert "+1 -1 ~1" in log[0] and "edit" in log[0]
     assert log[1].strip() == "~ id=1  age: 10 -> 11"
@@ -115,7 +115,7 @@ def test_log_show_trace_timeline(repo, run):
 
 def test_trace_by_key(repo, run, monkeypatch):
     (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n3;c;30\n")
-    git("commit", "-qam", "edit", cwd=repo)
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
     code, out, err = run("trace", "--key", "1")
     assert code == 0, err
     tr = out.splitlines()
@@ -163,7 +163,7 @@ def test_unignored_output_warns(repo, run):
 def test_compare(repo, run):
     git("switch", "-qc", "feat", cwd=repo)
     (repo / "data/people.csv").write_text("id;name;age\n1;a;10\n2;b;20\n3;c;30\n")
-    git("commit", "-qam", "f1", cwd=repo)
+    git("commit", "--no-verify", "-qam", "f1", cwd=repo)
     git("switch", "-q", "main", cwd=repo)
     out = run("compare", "main", "feat")[1]
     assert "common history: 2 state(s)" in out and "0 later state(s) in main, 1 in feat" in out
@@ -245,7 +245,7 @@ def test_outside_git_and_v1_repo(tmp_path, monkeypatch, run):
 def test_timeline_of_a_range(repo, run):
     git("tag", "v1", cwd=repo)
     (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n")
-    git("commit", "-qam", "edit", cwd=repo)
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
     code, out, err = run("timeline", "v1..HEAD")
     assert code == 0, err
     rows = out.splitlines()
@@ -281,10 +281,10 @@ def test_merge_commit_is_not_a_delivery(repo, run):
     assert run("upsert", "--file", "u.csv")[0] == 0
     git("checkout", "-q", "main", cwd=repo)
     (repo / "data/people.csv").write_text("id;name;age\n1;a;10\n2;b;21\n")
-    git("commit", "-qam", "edit on main", cwd=repo)
+    git("commit", "--no-verify", "-qam", "edit on main", cwd=repo)
     git("merge", "-q", "--no-ff", "-m", "merge b", "b", cwd=repo)
     log = run("log")[1].splitlines()
-    assert "merge b" in log[0] and "(edit)" in log[0]
+    assert "merge b" in log[0] and "(hand edit)" in log[0]
     merge = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
     rows = [r.split(";") for r in run("timeline")[1].splitlines()[1:]]
     merged = [r for r in rows if r[-3] == merge]

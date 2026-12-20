@@ -23,7 +23,7 @@ def test_standalone_workflow(tmp_path, monkeypatch, run):
 
     # edits are committed through `csvh git`; filter and hooks work
     (d / "t.csv").write_text("v;id\nA;1\nb;2\n")
-    assert run("git", "commit", "-qam", "edit")[0] == 0
+    assert run("git", "commit", "--no-verify", "-qam", "edit")[0] == 0
     assert "~ id=1  v: a -> A" in run("log", "--changes")[1]
     (d / "t.csv").write_text("id;v\n1;x\n1;y\n")
     code, _, err = run("git", "commit", "-qam", "dup")

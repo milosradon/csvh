@@ -11,7 +11,7 @@ from conftest import git, make_table
 def _branch_with_changes(repo, run):
     git("checkout", "-q", "-b", "cleanup", cwd=repo)
     (repo / "data" / "people.csv").write_text("id;name;age\n1;A;10\n3;c;30\n")
-    git("commit", "-qam", "clean up", cwd=repo)
+    git("commit", "--no-verify", "-qam", "clean up", cwd=repo)
     git("checkout", "-q", "main", cwd=repo)
     return git("rev-parse", "cleanup", cwd=repo).stdout.strip()
 
