@@ -6,6 +6,11 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Added
+- `csvh commit [-t T]… [--all] [--date] [--label] [--dry] [-m]` delivers the edits of working files as patch deliveries, one commit per table (docs/plan.md, 5e). With several changed tables they must be named or `--all` given; all or nothing.
+
 ## [0.3.0]
 
 ### Breaking

@@ -1,15 +1,16 @@
-"""Deliveries: apply, the row commands and snapshot; showing a delivery."""
+"""Deliveries: apply, the row commands, snapshot and commit; showing a delivery."""
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 from pathlib import Path
 
 from .. import gitx
-from ..algebra import SNAPSHOT, date_format
+from ..algebra import PATCH, SNAPSHOT, DeliveryRecord, date_format, rows_diff_summarize
 from ..csvio import UTF8
-from ..domain import (COMMANDS, DomainError, Prepared, Repo, delivered, find_delivery, prepare,
-                      record_files, require_date, snapshot_source)
+from ..domain import (COMMANDS, WORKING, DomainError, Prepared, Repo, TableSpec, delivered, diff,
+                      find_delivery, prepare, record_files, require_date, snapshot_source)
 from .common import Undo, require_committed_and_clean
 
 
@@ -74,3 +75,101 @@ def deliver(repo: Repo, name: str | None, command: str, data: bytes, filename: s
 def delivery_show(repo: Repo, ident: str):
     """(spec, header, rows) of a delivered change set, rebuilt from history."""
     return delivered(repo, find_delivery(repo, ident))
+
+
+def _changed(repo: Repo, spec: TableSpec) -> bool:
+    """Whether the table's working file differs from HEAD in its rows."""
+    return not rows_diff_summarize(diff(repo, spec.name, "HEAD", WORKING)).empty
+
+
+def commit_edits(repo: Repo, names: list[str], every: bool = False, *, label: str = "",
+                 message: str | None = None, dry: bool = False, want_changes: bool = False,
+                 date: datetime | None = None) -> list[tuple[Prepared, str | None]]:
+    """``csvh commit``: deliver the working files' edits as patches, one commit per table.
+
+    ``names``: the tables to commit; none means the one changed table, and
+    with several changed tables they must be named or ``every`` given
+    (docs/plan.md, 5e). Every table is checked before anything is written; if
+    a commit fails, the commits made so far are undone and the working files,
+    records and index restored. Returns (prepared, commit) per table, commit
+    None for dry runs.
+    """
+    reg = repo.registry(write=True)
+    if names and every:
+        raise DomainError("give -t or --all, not both")
+    if names:
+        specs = [reg.select(n) for n in dict.fromkeys(names)]
+        for spec in specs:
+            _require_editable(repo, spec)
+            if not _changed(repo, spec):
+                raise DomainError(f"table {spec.name} has no changes to commit")
+    else:
+        specs = [spec for spec in reg.tables.values()
+                 if (repo.root / spec.path).exists() and _changed(repo, spec)]
+        for spec in specs:
+            _require_editable(repo, spec)
+        if not specs:
+            raise DomainError("no table has changes to commit")
+        if len(specs) > 1 and not every:
+            raise DomainError(
+                f"{len(specs)} tables changed ({', '.join(s.name for s in specs)}): name them "
+                f"with -t or use --all for one commit each")
+    specs.sort(key=lambda spec: spec.name)
+    as_of = ""
+    if date is not None:
+        for spec in specs:
+            require_date(repo, spec, date)
+        as_of = date_format(date)
+
+    prepared: list[tuple[Prepared, Path | None]] = []
+    try:
+        for spec in specs:
+            working = repo.root / spec.path
+            data = working.read_bytes()
+            tmp = None if dry else working.with_name(working.name + ".csvh-new")
+            p = prepare(repo, spec, SNAPSHOT, data, spec.path, label or "edit",
+                        collect_changes=want_changes, write_to=tmp, as_of=as_of)
+            p = dataclasses.replace(p, record=DeliveryRecord(PATCH, p.record.provenance))
+            prepared.append((p, tmp))
+        if dry:
+            return [(p, None) for p, _ in prepared]
+        return _commit_patches(repo, prepared, message, as_of)
+    finally:
+        for _, tmp in prepared:
+            if tmp is not None and tmp.exists():
+                tmp.unlink()
+
+
+def _require_editable(repo: Repo, spec: TableSpec) -> None:
+    head = gitx.rev_head(repo.git)
+    if not head or repo.content_id(spec.name, head) is None:
+        raise DomainError(f"table {spec.name} is not committed yet")
+    if repo.has_conflicts(spec):
+        raise DomainError(f"table {spec.name} has unresolved merge conflicts")
+
+
+def _commit_patches(repo: Repo, prepared: list[tuple[Prepared, Path | None]],
+                    message: str | None, as_of: str) -> list[tuple[Prepared, str | None]]:
+    """One commit per prepared patch; all of them or none."""
+    git = repo.git
+    old_head = gitx.rev_head(git)
+    files = [record_files(repo, p) for p, _ in prepared]
+    paths = [p.spec.path for p, _ in prepared] + [f for fs in files for f in fs]
+    out: list[tuple[Prepared, str | None]] = []
+    undo = Undo(repo, *paths)
+    try:
+        for (p, tmp), fs in zip(prepared, files):
+            tmp.replace(repo.root / p.spec.path)          # type: ignore[union-attr]
+            for path, content in fs.items():
+                (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo.root / path).write_bytes(content)
+            gitx.git_add(git, p.spec.path, *fs)
+            msg = message or f"patch {p.spec.name}: {p.summary}"
+            out.append((p, gitx.git_commit_only(git, msg, p.spec.path, *fs,
+                                                date=as_of or None)))
+    except BaseException:
+        if gitx.rev_head(git) != old_head:
+            gitx.run(git, "reset", "--soft", "-q", old_head)   # type: ignore[arg-type]
+        undo.__exit__(Exception, None, None)
+        raise
+    return out

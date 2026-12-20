@@ -63,8 +63,10 @@ If there is no `.git` but there is `.csvh/git`, the repository is
    `--format csv|json` (see each command's `--help`); parse those instead of
    the aligned text. Pass `--no-pager` (a global option, before the command)
    if output might be paged.
-5. **Verify before committing a hand edit**: `csvh diff` shows exactly which
-   rows and cells changed. Commit with plain git.
+5. **Verify before committing an edit**: `csvh diff` shows exactly which
+   rows and cells changed. Commit it with `csvh commit`, not plain git: it
+   becomes a patch delivery, which a later rebuild or merge replays cell by
+   cell.
 6. **Never write conflict markers** into a table. Merge conflicts are decided
    in `.csvh/conflicts/<table>.csv` and applied with `csvh resolve`.
 7. Prefer a delivery over a hand edit when the change comes from a file
@@ -90,13 +92,16 @@ hooks by hand to get past this error.
 
 ## Two ways to change a table
 
-**Hand edit**, then commit with git:
+**Edit** the working file, then deliver the edit as a patch:
 
 ```
 # edit data/prices.csv (any row/column order is fine)
 csvh diff                               # ~ sku=B-200  price: 0.40 -> 0.42
-git commit -am "Bolt price correction"
+csvh commit -m "Bolt price correction"
 ```
+
+With several changed tables, name them (`-t`, repeated) or pass `--all`:
+one commit per table.
 
 **Delivery**, from a csv file. One command = one commit:
 

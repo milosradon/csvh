@@ -112,6 +112,29 @@ The row commands reject a file with an `_op` column, unless the table itself
 has an `_op` column (then only the row commands work). Deliveries are refused
 while the table has pending merge conflicts.
 
+## Edits: csvh commit
+
+An edit of the working file is delivered as a **patch**: its changed cells,
+against the table at HEAD.
+
+```
+$ csvh commit --dry                     # what the patch changes
+$ csvh commit -m "Bolt price correction" [--date DATE] [--label L]
+delivered 20261220T090000Z-afa4d4-edit to prices as a patch: +0 -0 ~1 (commit 5344f6601d)
+```
+
+- The working file must be a valid table (the table's columns, unique keys)
+  and differ from HEAD in its rows; reordering alone is no change.
+- One commit per table. With several changed tables, `csvh commit` stops
+  and lists them: name them with `-t` (repeatable) or pass `--all`. All or
+  nothing: if one table fails, nothing is committed and the edits stay.
+- The record (`"command": "patch"`, label `edit` by default) keeps no values:
+  `delivery show` gives the commit against its parent, with `_op`.
+- On a rebuild or merge a patch is merged cell by cell: only the cells it
+  changed carry over, and a cell changed on both sides fails the replay.
+- A full extract pasted into the working file is not an edit: deliver it
+  with `snapshot --file`.
+
 ## Building a history from old extracts: backfill
 
 When extracts with known dates exist, `csvh backfill` delivers them as dated

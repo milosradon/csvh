@@ -1,6 +1,6 @@
 """csvh - historized csv tables on top of git."""
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 
 class CsvhError(Exception):

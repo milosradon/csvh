@@ -212,6 +212,25 @@ def cmd_backfill(args) -> int:
     return EXIT_OK
 
 
+def cmd_commit(args) -> int:
+    repo = _repo()
+    want = args.dry and not args.summary
+    done = wf.commit_edits(repo, args.table, args.all, label=args.label, message=args.message,
+                           dry=args.dry, want_changes=want, date=args.date)
+    if args.dry:
+        with _sink(args, repo) as sink:
+            for p, _ in done:
+                sink.line(f"{p.spec.name}:")
+                if want:
+                    write_changes(sink, p.spec.schema, p.changes, "text")
+                sink.line(f"patch {p.spec.name}: {p.summary}  (dry run: nothing written)")
+        return EXIT_OK
+    for p, commit in done:
+        print(f"delivered {p.record.name} to {p.spec.name} as a patch: {p.summary} "
+              f"(commit {commit[:10]})")                                # type: ignore[index]
+    return EXIT_OK
+
+
 def cmd_delivery_show(args) -> int:
     repo = _repo()
     _, header, rows = wf.delivery_show(repo, args.id)
@@ -716,6 +735,19 @@ def build_parser() -> argparse.ArgumentParser:
         encoding_option(s)
         date_option(s, "the date the data is from (ISO 8601, e.g. 2024-01-31; default: now)")
         s.add_argument("-m", "--message", help="commit message")
+
+    s = cmd("commit", cmd_commit,
+            "deliver the edits of working files as patches, one commit per table (see "
+            "docs/plan.md, 5e)")
+    s.add_argument("-t", "--table", action="append", default=[],
+                   help="table to commit (repeatable; default: the one changed table)")
+    s.add_argument("--all", action="store_true",
+                   help="commit every changed table, one commit each")
+    s.add_argument("--dry", action="store_true", help="check and show the effect; write nothing")
+    s.add_argument("--summary", action="store_true", help="with --dry: only the counts")
+    s.add_argument("--label", default="", help="label for the delivery records (default: edit)")
+    date_option(s, "the date the edit is from (ISO 8601, e.g. 2024-01-31; default: now)")
+    s.add_argument("-m", "--message", help="commit message (the same for every table)")
 
     s = cmd("backfill", cmd_backfill,
             "deliver the dated snapshots of a manifest, oldest first (see docs/plan.md, 5c)")
