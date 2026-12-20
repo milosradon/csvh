@@ -55,8 +55,12 @@ UTF-8.
 
 - [Example 1](docs/example-1.md): a price list fed by supplier deliveries.
   Covers setup, hand edits, every kind of delivery, and all the history views.
-- [Example 2](docs/example-2.md): branches, merging by key, resolving
-  conflicts, comparing histories, fresh clones, and standalone mode.
+- [Example 2](docs/example-2.md): branches, rebasing edits cell by cell,
+  resolving conflicts, comparing histories, fresh clones, and standalone mode.
+- [Example 3](docs/example-3.md): a history built from dated extracts.
+  Covers `backfill`, how dates show in the views, extracts that turn up late,
+  rebuild records, and correcting a history with `history export` and
+  `history rebuild`.
 
 ## Commands
 
