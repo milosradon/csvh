@@ -121,7 +121,7 @@ class Registry:
         if len(self.tables) == 1:
             return next(iter(self.tables.values()))
         if not self.tables:
-            raise DomainError("no tables yet; add one with 'csvh add <file> --key ...'")
+            raise DomainError("no tables yet; create one with 'csvh create <file> --key ... --columns ...'")
         raise DomainError(f"several tables; choose one with -t ({', '.join(sorted(self.tables))})")
 
     def add(self, spec: TableSpec) -> None:

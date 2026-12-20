@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 
+from csvh import __version__
 from csvh.entry.cli import INTERNAL, build_parser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,3 +49,9 @@ def test_relative_links_resolve():
     for md in SKILL.rglob("*.md"):
         for target in re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", md.read_text()):
             assert (md.parent / target).exists(), f"{md.relative_to(ROOT)}: {target}"
+
+
+def test_plugin_version_is_csvh_version():
+    manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+    assert manifest["version"] == __version__, \
+        "plugin.json's version must equal csvh's __version__ (docs/plan.md, 13)"

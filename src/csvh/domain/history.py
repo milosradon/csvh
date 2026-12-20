@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .. import gitx
-from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, rows_diff,
-                       rows_diff_pair_hunks)
+from ..algebra import (DELETE, INSERT, Hunk, RowChange, Schema, Step, date_format, date_utc,
+                       rows_diff, rows_diff_pair_hunks)
+from ..csvio import to_bytes
 from ..store import parse_canonical
 from .errors import DomainError
+from .registry import TableSpec
 from .repo import DELIVERIES, Repo
 
 WORKING = None  # stands for the working file in diff()
@@ -27,9 +30,34 @@ class TableState:
     parent_blob: str | None    # content id before (None: table didn't exist)
     path: str
     delivery: str = ""         # delivery record name (phase 4)
+    merge: bool = False        # a merge commit (more than one parent)
 
     def step(self) -> Step:
         return Step(self.commit, self.date, self.delivery)
+
+    def is_empty(self, empty: str) -> bool:
+        """An empty commit of the table: no rows before and after, no delivery.
+
+        ``empty`` is the table's empty content id (``empty_id``). Empty commits,
+        such as a table's ``create``, don't count for its dates (section 5c).
+        """
+        return not self.delivery and self.blob in (None, empty) \
+            and self.parent_blob in (None, empty)
+
+    def kind(self, empty: str) -> str:
+        """``delivery``, ``create`` (the table appears without rows), ``merge`` (a merge
+        commit that changed the table) or ``hand edit`` (rows changed without a
+        delivery record, docs/plan.md 5e)."""
+        if self.delivery:
+            return "delivery"
+        if self.parent_blob is None and self.blob == empty:
+            return "create"
+        return "merge" if self.merge else "hand edit"
+
+
+def empty_id(repo: Repo, spec: TableSpec) -> str:
+    """The content id of the table without rows: its header line."""
+    return gitx.obj_blob_id(repo.git, to_bytes(spec.columns, []))
 
 
 def record_dir(table: str) -> str:
@@ -64,15 +92,62 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
         blob = repo.objects.object_id(f"{e.commit}:{spec.path}") if spec else None
         if blob is None:
             if prev is not None:   # the file was removed: its rows end here
-                out.append(TableState(e.commit, e.date, e.subject, None, prev, prev_path))
+                out.append(TableState(e.commit, e.date, e.subject, None, prev, prev_path,
+                                      merge=len(e.parents) > 1))
         # a delivery is an event even when it changed nothing (an identical full copy)
         elif blob != prev or e.commit in delivered:
             out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path,
-                                  delivered.get(e.commit, "")))
+                                  delivered.get(e.commit, ""), len(e.parents) > 1))
         prev = blob
         if spec is not None:
             prev_path = spec.path
     return out
+
+
+def state_at(repo: Repo, name: str, epoch: int, rev: str = "HEAD") -> TableState | None:
+    """The table's last state at or before a Unix time, among the commits that changed it.
+
+    Unrelated commits are not considered: they may carry any date (section 5c).
+    """
+    found = None
+    for s in table_history(repo, name, [rev]):
+        if date_utc(s.date).timestamp() <= epoch:
+            found = s
+    return found
+
+
+def last_change(repo: Repo, spec: TableSpec) -> tuple[datetime, str] | None:
+    """(date, commit) of the table's last first-parent commit: one that changed
+    its file or added one of its delivery records. Unrelated commits and the
+    table's empty commits (``TableState.is_empty``) don't count."""
+    if not gitx.rev_head(repo.git):
+        return None
+    last = gitx.hist_last_touching(repo.git, "HEAD", spec.path, record_dir(spec.name))
+    if last is None:
+        return None
+    empty = empty_id(repo, spec)
+    if repo.content_id(spec.name, last.commit) == empty:   # rare: look closer
+        states = [s for s in table_history(repo, spec.name, ["HEAD"]) if not s.is_empty(empty)]
+        if not states:
+            return None
+        return date_utc(states[-1].date), states[-1].commit
+    return date_utc(last.date), last.commit
+
+
+def require_date(repo: Repo, spec: TableSpec | None, when: datetime, what: str = "--date"
+                 ) -> None:
+    """A dated delivery: not in the future, and not before the table's last commit.
+
+    Dates increase per table (section 5c); ``spec`` None checks only the future.
+    """
+    if when > datetime.now(timezone.utc):
+        raise DomainError(f"{what} {date_format(when)} lies in the future")
+    last = last_change(repo, spec) if spec is not None else None
+    if last is not None and when < last[0]:
+        raise DomainError(
+            f"{what} {date_format(when)} lies before the last commit of table {spec.name} "
+            f"({date_format(last[0])}, {last[1][:10]}); a table's dates must keep "
+            f"increasing, and inserting into its past is not supported yet")
 
 
 def read_blob(repo: Repo, schema: Schema, blob: str, source: str) -> Iterator:

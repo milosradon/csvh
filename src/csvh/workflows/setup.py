@@ -1,4 +1,4 @@
-"""``csvh install`` and table management: add, rm, mv, tables."""
+"""``csvh install`` and table management: create, rm, mv, tables."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ import shlex
 from pathlib import Path
 
 from .. import gitx
-from ..algebra import Schema, rows_canonicalize
-from ..csvio import read_csv_path
+from ..algebra import Schema
+from ..csvio import UTF8, CsvFormatError, read_header, to_bytes
 from ..domain import (ATTRIBUTES, GITIGNORE, INSTALL_KEY, INSTALL_LEVEL, TABLES, DomainError,
                       Repo, TableSpec, check_name, check_path, require_install_level)
 from .common import Undo, require_committed_and_clean
 
 HOOK_MARKER = "# installed by csvh"
-HOOKS = ("pre-commit", "pre-push")
+HOOKS = ("pre-commit", "post-merge", "pre-push")
 
 
 def install(repo: Repo, command: list[str]) -> list[str]:
@@ -52,31 +52,72 @@ def install(repo: Repo, command: list[str]) -> list[str]:
 
 
 def init(root: Path, command: list[str]) -> tuple[Repo, list[str]]:
-    """Create a standalone repository (no surrounding git repository)."""
-    repo = Repo.init_standalone(root)
-    msgs = [f"initialized a standalone csvh repository in {repo.root} "
-            f"(git dir: .csvh/git; use 'csvh git ...' for git commands)"]
+    """Set up csvh in root, then install the drivers and hooks.
+
+    Inside a git work tree: prepare .csvh/ (ignore file, inbox) at its top,
+    committing nothing. Elsewhere: create a standalone repository.
+    """
+    root = Path(root)
+    if root.exists() and gitx.repo_toplevel(root.resolve()) is not None:
+        repo = Repo.init_in_git(root)
+        msgs = [f"prepared {repo.csvh_dir} (put incoming files into .csvh/inbox/); "
+                "it is committed with the first 'csvh create'"]
+    else:
+        repo = Repo.init_standalone(root)
+        msgs = [f"initialized a standalone csvh repository in {repo.root} "
+                f"(git dir: .csvh/git; use 'csvh git ...' for git commands)"]
     return repo, msgs + install(repo, command)
 
 
-def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
-              message: str | None = None, install_command: list[str] | None = None,
-              keep_originals: bool = False) -> tuple[TableSpec, list[str]]:
-    """Start tracking a csv file as a table, in one commit."""
+def create_table(repo: Repo, file: Path, key: list[str], columns: list[str] | None = None,
+                 like: Path | None = None, encoding: str = UTF8, name: str | None = None,
+                 message: str | None = None, install_command: list[str] | None = None,
+                 keep_originals: bool = False) -> tuple[TableSpec, list[str]]:
+    """Define an empty table at ``file``, in one commit (docs/plan.md, 4b).
+
+    The columns are given (``columns``) or taken from the header of ``like``,
+    read in ``encoding``; its rows are ignored. The file must not exist yet:
+    rows arrive by deliveries, the first one included. Returns the table and messages.
+    """
     path = repo.rel(file)
     check_path(path)
     name = name or Path(path).stem
     check_name(name)
-    if not (repo.root / path).is_file():
-        raise DomainError(f"no such file: {path}")
-    with read_csv_path(repo.root / path) as (header, rows):
+    if (columns is None) == (like is None):
+        raise DomainError("give the columns with --columns or --like, not both")
+    if (repo.root / path).exists():
+        raise DomainError(f"{path} already exists; create writes a new, empty table. To "
+                          f"track the file, move it away, create the table and deliver the "
+                          f"file with 'csvh snapshot'")
+    if like is not None:
+        try:
+            header = list(read_header(like, encoding, str(like)))
+        except CsvFormatError as e:
+            raise DomainError(str(e)) from None
         if not header:
-            raise DomainError(f"{path} is empty; it needs at least a header row")
-        missing = [k for k in key if k not in header]
-        if missing:
-            raise DomainError(f"key column(s) not in {path}: {', '.join(missing)}")
-        schema = Schema.of(header, key)
-        n = sum(1 for _ in rows_canonicalize(schema, header, rows, what=path))
+            raise DomainError(f"{like} is empty; it needs a header row")
+    else:
+        header = [c.strip() for c in columns or []]
+        if not header or any(not c for c in header):
+            raise DomainError("--columns needs comma separated, non-empty column names")
+    missing = [k for k in key if k not in header]
+    if missing:
+        raise DomainError(f"key column(s) not among the columns: {', '.join(missing)}")
+    dups = sorted({c for c in header if header.count(c) > 1})
+    if dups:
+        raise DomainError(f"duplicate column name(s): {', '.join(dups)}")
+    schema = Schema.of(header, key)
+    spec, msgs = _commit_new_table(repo, path, name, schema, keep_originals, message,
+                                   install_command)
+    msgs.append(f"created table {name} ({path}, columns: {', '.join(spec.columns)}; key: "
+                f"{', '.join(spec.key) or 'none'}); fill it with a delivery, e.g. "
+                f"'csvh snapshot -t {name} --file FILE'")
+    return spec, msgs
+
+
+def _commit_new_table(repo: Repo, path: str, name: str, schema: Schema, keep_originals: bool,
+                      message: str | None, install_command: list[str] | None
+                      ) -> tuple[TableSpec, list[str]]:
     spec = TableSpec(name, path, schema.key, schema.columns, keep_originals=keep_originals)
     reg = repo.registry(write=True)
     reg.add(spec)
@@ -90,13 +131,14 @@ def add_table(repo: Repo, file: Path, key: list[str], name: str | None = None,
     with Undo(repo, TABLES, GITIGNORE, ATTRIBUTES, path):
         repo.save_registry(reg)
         repo.add_attribute(path)
+        working = repo.root / path
+        working.parent.mkdir(parents=True, exist_ok=True)
+        working.write_bytes(to_bytes(schema.columns, []))
         gitx.git_add(repo.git, TABLES, GITIGNORE, ATTRIBUTES)
         # a file git has seen before must be re-filtered under its new attributes
         gitx.git_add(repo.git, path, renormalize=gitx.index_has(repo.git, path))
-        gitx.git_commit_only(repo.git, message or f"csvh: add table {name}", TABLES, GITIGNORE,
-                         ATTRIBUTES, path)
-    msgs.append(f"added table {name} ({path}, {n} rows, key: "
-                f"{', '.join(spec.key) or 'none'})")
+        gitx.git_commit_only(repo.git, message or f"csvh: create table {name}",
+                             TABLES, GITIGNORE, ATTRIBUTES, path)
     return spec, msgs
 
 

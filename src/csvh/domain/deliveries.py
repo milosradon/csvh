@@ -11,10 +11,12 @@ from itertools import zip_longest
 from pathlib import Path
 
 from .. import CsvhError, gitx
-from ..algebra import (SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance, Row,
-                       RowChange, Summary, changeset_apply, changeset_read, delivery_rebuild,
-                       delivery_record, delivery_snapshot_record, rows_diff, snapshot_read)
-from ..csvio import format_line, read_csv, read_csv_bytes, to_bytes
+from ..algebra import (PATCH, SNAPSHOT, ApplyStats, DeliveryRecord, KeyCollector, Provenance,
+                       Row, RowChange, Summary, changeset_apply, changeset_read,
+                       delivery_rebuild, delivery_record, delivery_snapshot_record, rows_diff,
+                       rows_diff_to_changeset, snapshot_read)
+from ..csvio import (UTF8, decode, format_line, normalize_encoding, read_csv, read_csv_bytes,
+                     to_bytes)
 from .errors import DomainError
 from .history import read_blob, record_dir
 from .registry import TableSpec
@@ -35,14 +37,14 @@ class Prepared:
     changes: list[RowChange] = field(default_factory=list)   # only if requested
     new_table: Path | None = None                             # temp file with the new state
     original: bytes = b""
+    warnings: list[str] = field(default_factory=list)          # about the encoding
 
 
-def _decode(data: bytes, source: str) -> tuple[tuple[str, ...], Iterator[Row]]:
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise DomainError(f"{source}: not valid UTF-8") from None
-    return read_csv(io.StringIO(text, newline=""), source)
+def _decode(data: bytes, source: str, encoding: str
+            ) -> tuple[tuple[str, ...], Iterator[Row], list[str]]:
+    text, warnings = decode(data, source, encoding)
+    header, rows = read_csv(io.StringIO(text, newline=""), source)
+    return header, rows, warnings
 
 
 def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
@@ -58,13 +60,45 @@ def _tee_to_file(rows: Iterable[Row], header: tuple[str, ...], path: Path | None
             yield r
 
 
+def read_snapshot(spec: TableSpec, data: bytes, filename: str, encoding: str = UTF8
+                  ) -> tuple[Iterator[Row], list[str]]:
+    """A snapshot file as the table's canonical rows, checked like a snapshot delivery.
+
+    The rows are lazy: errors in the file are raised while they are read.
+    Returns the rows and the warnings about the encoding.
+    """
+    header, rows, warnings = _decode(data, filename, normalize_encoding(encoding))
+    return snapshot_read(spec.schema, header, rows, op_column=OP_COLUMN,
+                         source=filename), warnings
+
+
+def snapshot_source(repo: Repo, spec: TableSpec, rev: str) -> tuple[bytes, str, str]:
+    """``snapshot --from REV``: (the table's canonical bytes at rev, file name, commit id)."""
+    commit = gitx.rev_resolve(repo.git, rev)
+    other = repo.spec_at(spec.name, commit)
+    if other is None:
+        raise DomainError(f"table {spec.name} doesn't exist at {rev}")
+    changes = spec.constant_changes(other)
+    if changes:
+        raise DomainError(f"table {spec.name} is defined differently at {rev}: "
+                          f"{'; '.join(changes)}")
+    blob = repo.content_id(spec.name, commit)
+    data = repo.objects.blob(blob) if blob else None
+    if data is None:
+        raise DomainError(f"table {spec.name} has no file at {rev} ({other.path})")
+    return data, f"{rev}:{other.path}", commit
+
+
 def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: str,
-            label: str = "", collect_changes: bool = False, write_to: Path | None = None
-            ) -> Prepared:
+            label: str = "", collect_changes: bool = False, write_to: Path | None = None,
+            encoding: str = UTF8, as_of: str = "", from_commit: str = "") -> Prepared:
     """Apply a delivered file to the table's HEAD state.
 
     The new state is streamed into ``write_to`` (if given); nothing in the
     repository changes. Errors in the delivered file are raised here.
+    ``encoding`` is the delivered file's; the table is always UTF-8. ``as_of``
+    (UTC ISO 8601) is the date the data is from, if given. ``from_commit``:
+    the commit a ``snapshot --from`` took the table from.
     """
     if command not in COMMANDS:
         raise DomainError(f"unknown delivery command: {command}")
@@ -74,8 +108,10 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     if blob is None:
         raise DomainError(f"table {spec.name} is not committed yet")
     old = read_blob(repo, schema, blob, f"HEAD:{spec.path}")
-    header, rows = _decode(data, filename)
-    prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label)
+    encoding = normalize_encoding(encoding)
+    header, rows, warnings = _decode(data, filename, encoding)
+    prov = Provenance(hashlib.sha256(data).hexdigest(), filename, Provenance.now(), label,
+                      encoding, as_of, from_commit)
 
     changes: list[RowChange] = []
     summary = Summary()
@@ -91,7 +127,7 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
         for c in rows_diff(schema, old, new):
             on_change(c)
         return Prepared(spec, delivery_snapshot_record(prov), None, summary, changes,
-                        write_to, data)
+                        write_to, data, warnings)
 
     cs = changeset_read(schema, header, rows, op_column=OP_COLUMN, source=filename,
                         forced_op=None if command == "apply" else command)
@@ -101,7 +137,12 @@ def prepare(repo: Repo, spec: TableSpec, command: str, data: bytes, filename: st
     for _ in new:
         pass
     record, keys_file = delivery_record(command, cs, stats, prov, keys, OP_COLUMN)
-    return Prepared(spec, record, keys_file, summary, changes, write_to, data)
+    return Prepared(spec, record, keys_file, summary, changes, write_to, data, warnings)
+
+
+def record_bytes(record: DeliveryRecord) -> bytes:
+    """The record file's content."""
+    return (json.dumps(record.to_json(), indent=2, sort_keys=True) + "\n").encode()
 
 
 def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
@@ -112,8 +153,7 @@ def record_files(repo: Repo, p: Prepared) -> dict[str, bytes]:
     while (repo.root / d / f"{name}.json").exists():
         name = f"{p.record.name}-{n}"
         n += 1
-    files = {f"{d}/{name}.json":
-             (json.dumps(p.record.to_json(), indent=2, sort_keys=True) + "\n").encode()}
+    files = {f"{d}/{name}.json": record_bytes(p.record)}
     if p.keys_file is not None:
         files[f"{d}/{name}.keys.csv"] = to_bytes(*p.keys_file)
     if p.spec.keep_originals:
@@ -158,13 +198,25 @@ def load_record(repo: Repo, ref: DeliveryRef) -> tuple[DeliveryRecord, tuple | N
 
 
 def delivered(repo: Repo, ref: DeliveryRef) -> tuple[TableSpec, tuple[str, ...], Iterator[Row]]:
-    """Rebuild the delivered change set (or snapshot) of a delivery."""
+    """Rebuild the delivered change set (or snapshot) of a delivery.
+
+    A patch delivered its effective change set: its commit against its parent,
+    with ``_op`` insert, update or delete.
+    """
     spec = repo.spec_at(ref.table, ref.commit)
     if spec is None:
         raise DomainError(f"table {ref.table} is not registered at {ref.commit[:10]}")
     record, keys = load_record(repo, ref)
     blob = repo.content_id(ref.table, ref.commit)
     rows = read_blob(repo, spec.schema, blob, f"{ref.commit[:10]}:{spec.path}")
+    if record.is_patch:
+        parents = gitx.obj_commit_read(repo.git, ref.commit).parents
+        old_blob = repo.content_id(ref.table, parents[0]) if parents else None
+        old = read_blob(repo, spec.schema, old_blob, f"{ref.commit[:10]}^:{spec.path}") \
+            if old_blob else iter(())
+        header, out = rows_diff_to_changeset(spec.schema, rows_diff(spec.schema, old, rows),
+                                             OP_COLUMN)
+        return spec, header, out
     header, out = delivery_rebuild(spec.schema, record, rows, keys, OP_COLUMN)
     return spec, header, out
 
@@ -184,7 +236,8 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
             replayed: Iterable[Row] = rows
         else:
             cs = changeset_read(spec.schema, header, rows, op_column=OP_COLUMN,
-                                forced_op=None if record.command == "apply" else record.command)
+                                forced_op=None if record.command in ("apply", PATCH)
+                                else record.command)
             replayed = changeset_apply(old, cs)
         new = read_blob(repo, spec.schema, repo.content_id(ref.table, ref.commit),
                         f"{ref.commit[:10]}:{spec.path}")
@@ -195,6 +248,13 @@ def verify(repo: Repo, ref: DeliveryRef, parent: str | None) -> str | None:
             orig = repo.objects.blob(f"{ref.commit}:{ORIGINALS}/{ref.table}/{ref.name}.csv")
             if orig is not None and hashlib.sha256(orig).hexdigest() != record.provenance.sha256:
                 return "the stored original doesn't match the recorded hash"
+        source = record.provenance.from_commit
+        if source and gitx.rev_is_commit(repo.git, source):
+            blob = repo.content_id(ref.table, source)
+            data = repo.objects.blob(blob) if blob else None
+            if data is None or hashlib.sha256(data).hexdigest() != record.provenance.sha256:
+                return (f"the table at {source[:10]}, which it was taken from, doesn't match "
+                        f"the recorded hash")
     except CsvhError as e:
         return str(e)
     return None

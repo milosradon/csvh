@@ -14,38 +14,32 @@ In contrast to conventional git, csvh regards two versions of a csv table identi
 csvh is supposed to integrate well in git repositories. If that is not possible, the table and its history facility must be gitignored.
 
 
-# Developer details
+# The spec
 
-Terms (see the glossary in docs/plan.md): change set = csv format of changes; delivery = applying an incoming file as one commit; delivery record = its json in .csvh/deliveries; delivered vs effective change set = what a delivery contained vs what actually changed.
+docs/plan.md is the spec. Read the section before changing the behaviour it covers. When the design changes, change the spec first, then the code. This file says where things are decided, not what was decided: don't copy decisions here (docs/plan.md, 7).
 
-The full design is in docs/plan.md; follow it.
+| topic | docs/plan.md |
+|---|---|
+| terms | Glossary |
+| history in git, `.csvh/`, canonical form, streaming, constants | 1–4b |
+| deliveries, change sets, delivery records | 5 |
+| views | 5a |
+| encodings | 5b |
+| dates, plans, `history rebuild`, `backfill`, rebuild records | 5c |
+| `csvh merge` | 5d |
+| edits, patch deliveries, group commits, hand edits, overrides | 5e |
+| per-table options | 6 |
+| layers | 8 |
+| merge conflicts | 9 |
+| hooks and `check` | 10 |
+| command reference | 11 |
+| output, user files | 12 |
+| editions, versions, CHANGELOG | 13 |
+| what is done, in which order | Phases |
 
-* The history is the git history of the surrounding git repository. csvh hooks into git through .gitattributes: a clean filter stores the table in canonical form, a diff driver shows row diffs, and a merge driver merges by key. `csvh install` registers the drivers once per clone.
-* Without a surrounding git repository, csvh keeps its own git repository in .csvh/git.
-* The folder .csvh at the root of the work tree is tracked. It holds metadata: tables.json (table name → path, key, options), delivery records, and shards of large tables. Its untracked folders (listed in .csvh/.gitignore): conflicts/, inbox/ (incoming delivery files), out/ (files written by -o), and git/ (standalone only). Views print to stdout; csvh never writes files the user would have to keep out of git.
-* Several tables per repository. A table's name, key columns, column set and storage mode (file or sharded) are fixed at creation; changing them is an error until a history-rewrite feature exists. Cell values must not contain newlines.
-* Canonical form: columns sorted by name, rows sorted by key. Diffs come from git's line diff of the canonical blobs, which csvh pairs into row changes.
-* Architecture: one package `csvh` with one subpackage per layer (csvio, algebra, gitx, store, domain, workflows, entry). Imports only go downward; tests/test_layers.py enforces this.
 
+# Code
 
-# Table features
-
-* row insert
-* row append
-* row update
-* row upsert
-* row delete
-
-Each row operation is a delivery: it reads a change set from a csv file (`--file`) and is applied with a delivery record as exactly one commit. append is an alias of insert, because row order carries no meaning.
-
-
-# Further features
-
-* Branching
-* Diffing two commits
-* Comparing two histories
-* Several tables per repository
-* Deliveries as csv files: change sets (apply, or one row operation) and snapshots (replace the whole table)
-* Views of the history: table at a state, commit log, diff as text/csv/json, delivered change sets, row history (trace), timeline of row versions, check
- 
-
+* One package `csvh` in `src/`, one subpackage per layer: csvio, algebra, gitx, store, domain, workflows, entry. Imports only go downward; tests/test_layers.py enforces this.
+* Every commit that changes behaviour in `src/`, or changes `plugin/`, bumps `__version__` in `src/csvh/__init__.py` and the plugin's version with it, and adds a CHANGELOG.md entry (docs/plan.md, 13).
+* Tests: `uv run pytest`. The whole suite is slow (well over 5 minutes); run a path or `-k` while working, the full suite before committing.

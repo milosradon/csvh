@@ -11,7 +11,7 @@ import pytest
 
 from csvh.domain import (EDITION, INSTALL_LEVEL, DomainError, EditionError, Registry,
                          TableSpec, editions, merge_registries)
-from conftest import git
+from conftest import git, make_table
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(FIXTURES))
@@ -56,8 +56,8 @@ def test_delivery_record_has_no_version_of_its_own(repo, run):
     (repo / "d.csv").write_text("id;age\n1;11\n")
     code, _, err = run("update", "--file", str(repo / "d.csv"))
     assert code == 0, err
-    [rec] = (repo / ".csvh/deliveries/people").glob("*.json")
-    assert "format" not in json.loads(rec.read_text())
+    recs = list((repo / ".csvh/deliveries/people").glob("*.json"))
+    assert len(recs) == 2 and not any("format" in json.loads(r.read_text()) for r in recs)
 
 
 # ---- a repository of a newer edition ------------------------------------------------
@@ -170,12 +170,11 @@ def test_registry_merge_driver(tmp_path, monkeypatch, run):
 
 def test_branches_adding_tables_merge_cleanly(repo, run):
     git("checkout", "-qb", "feature", cwd=repo)
-    (repo / "b.csv").write_text("id;x\n1;b\n")
-    assert run("add", "b.csv", "--key", "id")[0] == 0
+    make_table(run, "b.csv", "id", "id;x\n1;b\n")
     git("checkout", "-q", "main", cwd=repo)
-    (repo / "c.csv").write_text("id;x\n1;c\n")
-    assert run("add", "c.csv", "--key", "id")[0] == 0
-    git("merge", "-q", "--no-edit", "feature", cwd=repo)
+    make_table(run, "c.csv", "id", "id;x\n1;c\n")
+    code, _, err = run("merge", "feature")      # feature has deliveries (docs/plan.md, 5d)
+    assert code == 0, err
     code, out, _ = run("tables", "--format", "json")
     assert sorted(json.loads(out)["tables"]) == ["b", "c", "people"]
     assert run("check")[1] == "ok\n"
@@ -194,4 +193,25 @@ def test_frozen_edition_still_reads_the_same(tmp_path, monkeypatch, run, edition
     for name in make_edition_1.VIEWS:
         code, out, err = run(*make_edition_1.view_args(repo, name))
         assert code == 0, f"{name}: {err}"
-        assert out == (tmp_path / "expected" / f"{name}.out").read_text(), name
+        expected = (tmp_path / "expected" / f"{name}.out").read_text()
+        if "json" in make_edition_1.VIEWS[name]:
+            # json may gain keys; every key it had keeps its value (docs/plan.md, 13)
+            assert_contains(json.loads(out), json.loads(expected), name)
+        else:
+            assert out == expected, name
+
+
+def assert_contains(got, expected, where):
+    """``got`` has everything ``expected`` has: equal scalars, same-length lists,
+    and dicts with at least ``expected``'s keys."""
+    if isinstance(expected, dict):
+        assert isinstance(got, dict), where
+        for k, v in expected.items():
+            assert k in got, f"{where}: {k} is missing"
+            assert_contains(got[k], v, f"{where}.{k}")
+    elif isinstance(expected, list):
+        assert isinstance(got, list) and len(got) == len(expected), where
+        for i, (g, e) in enumerate(zip(got, expected)):
+            assert_contains(g, e, f"{where}[{i}]")
+    else:
+        assert got == expected, f"{where}: {got!r} != {expected!r}"

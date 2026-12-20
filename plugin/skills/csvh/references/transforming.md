@@ -53,7 +53,8 @@ next to `A-100`; `update` and `delete` fail with `no row with key`.
 ## 1. Storage format
 
 csvh reads UTF-8 (a BOM is fine), separator `;`, `"` quoting, a header in
-the first line, no newlines in cells. Anything else must be converted.
+the first line, no newlines in cells. Anything else must be converted,
+except the encoding: `--encoding` reads any other one.
 
 - **Excel (.xlsx, .xls)**: pick the right sheet and ask if there are
   several. Look for a header that is not in row 1, title rows, merged
@@ -67,10 +68,16 @@ the first line, no newlines in cells. Anything else must be converted.
 - **Other csv dialects**: `,` or tab separators, different quoting,
   `\r\n` line endings. Parse with a real csv parser, never by splitting on
   the separator: quoted cells may contain it.
-- **Other encodings**: Windows exports are often cp1252/latin-1, Excel's
-  "Unicode text" is UTF-16. Don't guess silently: after decoding, check
-  that non-ASCII characters (`ä`, `é`, `ß`, `€`) look right. Mojibake like
-  `Ã¤` means the encoding was wrong.
+- **Other encodings**: Windows exports are often cp1252 (prefer it over
+  latin-1: it also has `€` and typographic quotes), Excel's "Unicode text"
+  is UTF-16. Don't convert the file: pass `--encoding cp1252` to the
+  delivery (also `trace --file` and `create --like`), so the delivery record hashes
+  the original bytes. csvh doesn't guess: a non-UTF-8 file without
+  `--encoding` fails with the byte and line, and it warns when the choice
+  looks wrong. Run `--dry` and check that non-ASCII characters (`ä`, `é`,
+  `ß`, `€`) look right; mojibake like `Ã¤` means the encoding was wrong.
+  If the file also needs other conversions, decode it in your script
+  instead and deliver UTF-8.
 - **Newlines inside cells** are not allowed in csvh. Ask the user what to
   replace them with (a space, ` / `, …) and report how many cells were
   affected.

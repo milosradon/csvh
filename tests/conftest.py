@@ -42,14 +42,33 @@ def run(capfd):
     return _run
 
 
+def make_table(run, path, key, text, *options, date=None, name=None):
+    """Create a table at ``path`` with the header of ``text`` and deliver ``text``
+    as its first snapshot (``date``: its as-of date). Returns the snapshot's output."""
+    header = text.splitlines()[0].split(";")
+    args = ["create", str(path), "--key", key, "--columns", ",".join(header), *options]
+    if name:
+        args += ["--name", name]
+    code, _, err = run(*args)
+    assert code == 0, err
+    src = Path(path).with_name(Path(path).name + ".first")
+    src.write_text(text)
+    args = ["snapshot", "-t", name or Path(path).stem, "--file", str(src)]
+    if date:
+        args += ["--date", date]
+    code, out, err = run(*args)
+    src.unlink()
+    assert code == 0, err
+    return out
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch, run):
-    """A git repo with table `people` (data/people.csv, key id) added and committed."""
+    """A git repo with table `people` (data/people.csv, key id): created, then
+    filled by a snapshot delivery."""
     d = tmp_path / "work"
     (d / "data").mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=d)
-    (d / "data" / "people.csv").write_text("id;name;age\n2;b;20\n1;a;10\n")
     monkeypatch.chdir(d)
-    code, out, err = run("add", "data/people.csv", "--key", "id")
-    assert code == 0, err
+    make_table(run, "data/people.csv", "id", "id;name;age\n2;b;20\n1;a;10\n")
     return d
