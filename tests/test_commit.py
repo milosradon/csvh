@@ -265,3 +265,49 @@ def test_csvh_merge_replays_a_group_commit_as_one_commit(two, run):
     assert (two / "p.csv").read_text() == "id;v\n1;A\n2;b\n"
     assert (two / "q.csv").read_text() == "id;v\n1;a\n2;B\n"
     assert run("check")[0] == 0
+
+
+def test_a_branch_of_edits_is_rebased(two, run):
+    """docs/plan.md, 5d: a branch whose deliveries are all patches is rebased, not merged."""
+    git("switch", "-qc", "side", cwd=two)
+    (two / "p.csv").write_text("id;v\n1;SIDE\n2;b\n")
+    assert run("commit", "-m", "side edit")[0] == 0
+    (two / "p.csv").write_text("id;v\n1;SIDE\n2;b\n3;new\n")
+    assert run("commit", "-m", "side insert")[0] == 0
+    git("switch", "-q", "main", cwd=two)
+    (two / "ex" / "u.csv").write_text("id;v\n2;MAIN\n")
+    assert run("update", "-t", "p", "--file", "ex/u.csv")[0] == 0
+
+    # a plain merge is reported, and the guard points to the rebase
+    p = git("merge", "--no-edit", "side", cwd=two)
+    assert "rebase the branch onto this one" in p.stderr, p.stderr
+    code, _, err = run("check")
+    assert code == 1 and "the branch's deliveries are all edits (patches)" in err
+    git("reset", "-q", "--keep", "HEAD^", cwd=two)
+
+    git("switch", "-q", "side", cwd=two)
+    git("rebase", "-q", "main", cwd=two)
+    git("switch", "-q", "main", cwd=two)
+    git("merge", "-q", "--ff-only", "side", cwd=two)
+    assert (two / "p.csv").read_text() == "id;v\n1;SIDE\n2;MAIN\n3;new\n"
+    assert run("check") [0] == 0
+    log = run("log", "-t", "p")[1].splitlines()
+    assert "side insert" in log[0] and "side edit" in log[1] and "-edit)" in log[1]
+
+
+def test_a_rebase_stops_on_a_cell_changed_on_both_sides(two, run):
+    git("switch", "-qc", "side", cwd=two)
+    (two / "p.csv").write_text("id;v\n1;SIDE\n2;b\n")
+    assert run("commit")[0] == 0
+    git("switch", "-q", "main", cwd=two)
+    (two / "ex" / "u.csv").write_text("id;v\n1;MAIN\n")
+    assert run("update", "-t", "p", "--file", "ex/u.csv")[0] == 0
+    git("switch", "-q", "side", cwd=two)
+    p = git("rebase", "main", cwd=two, check=False)
+    assert p.returncode != 0
+    assert (two / ".csvh/conflicts/p.csv").read_text().splitlines()[1] == \
+        "1;cell;v;a;MAIN;SIDE;"                          # _ours: the target, main
+    assert run("resolve", "--theirs")[0] == 0
+    git("-c", "core.editor=true", "rebase", "--continue", cwd=two)
+    assert (two / "p.csv").read_text() == "id;v\n1;SIDE\n2;b\n"
+    assert run("check")[0] == 0

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from .. import gitx
-from ..domain import Problem, Repo, check_commits, check_merges, check_staged
+from ..domain import REBASE_HINT, Problem, Repo, check_commits, check_merges, check_staged
 from ..gitx import ZERO
 
 
@@ -24,10 +24,12 @@ def post_merge(repo: Repo) -> list[Problem]:
         return []
     problems = check_merges(repo, [f"{head}^!"])
     if problems:
+        rebase = all(REBASE_HINT in p.message for p in problems)
+        then = ("rebase the branch onto this one and merge it fast-forward" if rebase
+                else "run 'csvh merge <branch>'")
         problems.append(Problem(head[:10], "merge",
-                                "undo it with 'git reset --keep HEAD^', then run 'csvh merge "
-                                "<branch>'; until then 'csvh check' and the pre-push hook "
-                                "refuse it"))
+                                f"undo it with 'git reset --keep HEAD^', then {then}; until "
+                                f"then 'csvh check' and the pre-push hook refuse it"))
     return problems
 
 

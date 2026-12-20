@@ -110,6 +110,25 @@ def check_hand_edits(repo: Repo, revs: list[str]) -> list[Problem]:
 
 
 MERGE_HINT = "merge branches with deliveries with 'csvh merge' (see docs/plan.md, 5d)"
+REBASE_HINT = ("the branch's deliveries are all edits (patches): rebase the branch onto this "
+               "one ('git rebase'), then merge it fast-forward (see docs/plan.md, 5d)")
+
+
+def only_patches(repo: Repo, missing: list[tuple[str, str, str]]) -> bool:
+    """Whether every delivery a merge would leave off the first-parent line is a patch."""
+    for table, name, commit in missing:
+        try:
+            record, _ = load_record(repo, DeliveryRef(table, name,
+                                                      f"{record_dir(table)}/{name}.json", commit))
+        except CsvhError:
+            return False
+        if not record.is_patch:
+            return False
+    return True
+
+
+def merge_hint(repo: Repo, missing: list[tuple[str, str, str]]) -> str:
+    return REBASE_HINT if only_patches(repo, missing) else MERGE_HINT
 
 
 def check_merges(repo: Repo, revs: list[str]) -> list[Problem]:
@@ -117,10 +136,12 @@ def check_merges(repo: Repo, revs: list[str]) -> list[Problem]:
     problems = []
     for e in gitx.git_log(repo.git, *(revs or ["HEAD"]), first_parent=False):
         for other in e.parents[1:]:
-            for table, name, commit in merge_missing(repo, e.parents[0], other):
+            missing = merge_missing(repo, e.parents[0], other)
+            hint = merge_hint(repo, missing) if missing else ""
+            for table, name, commit in missing:
                 problems.append(Problem(e.commit[:10], table,
                                         f"merge brings delivery {name} ({commit[:10]}), which "
-                                        f"is not on the first-parent line; {MERGE_HINT}"))
+                                        f"is not on the first-parent line; {hint}"))
     return problems
 
 
@@ -138,11 +159,14 @@ def merge_in_progress_problems(repo: Repo) -> list[Problem]:
     if not missing:
         return []
     tables = sorted({t for t, _, _ in missing})
+    then = ("rebase the branch onto this one ('git rebase'; its deliveries are all edits), "
+            "then merge it fast-forward" if only_patches(repo, missing)
+            else "'csvh merge <branch>'")
     return [Problem("staged", t, f"the merged branch has {sum(1 for m in missing if m[0] == t)} "
                     f"deliveries that are not on this branch (e.g. "
                     f"{next(n for tt, n, _ in missing if tt == t)}); a plain git merge would "
                     f"leave them off the first-parent line. Run 'git merge --abort', then "
-                    f"'csvh merge <branch>'")
+                    f"{then}")
             for t in tables]
 
 

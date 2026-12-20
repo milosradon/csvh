@@ -109,9 +109,12 @@ looked up in `.csvh/inbox/`.
   - a **diff driver** shows row changes in `git diff`.
   - a **merge driver** merges by key, cell by cell. A real conflict leaves a
     valid table plus a conflict file to fill in, instead of conflict markers.
-    That suits hand edits. A branch with **deliveries** is merged with
-    `csvh merge`, which replays its deliveries on this branch with their
-    dates and checks, so they stay deliveries in every view.
+    The same driver does the work when a branch with only **edits**
+    (`csvh commit`) is rebased onto another with `git rebase`: each edit is
+    replayed cell by cell and stays its own commit. A branch with deliveries
+    of files is merged with `csvh merge`, which replays its deliveries on
+    this branch with their dates and checks, so they stay deliveries in
+    every view.
 - **`.csvh/`** at the root of the work tree is tracked. It holds
   `tables.json` (name → path, key, columns) and the delivery records in
   `.csvh/deliveries/<table>/`. Its folders `inbox/`, `out/`, `conflicts/` and

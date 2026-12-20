@@ -176,15 +176,23 @@ Output formats and how to read them: [references/history.md](references/history.
 
 ## Branches, merges, conflicts
 
-**A branch with deliveries is merged with `csvh merge BRANCH`**, never with
-plain `git merge`. It replays the branch's deliveries (with their dates and
+**A branch whose deliveries are all edits** (`csvh commit`, patches) **is
+rebased**: on the branch, `git rebase main`, then on main
+`git merge --ff-only BRANCH`. Each edit is replayed cell by cell and stays
+its own commit; a cell changed on both sides stops the rebase with a
+conflict file (below; in a rebase `_ours` is main, `_theirs` the edit),
+then `csvh resolve` and `git rebase --continue`.
+
+**A branch with deliveries of files is merged with `csvh merge BRANCH`**,
+never with plain `git merge` or a rebase. It replays the branch's deliveries (with their dates and
 strict checks) and hand edits on the current branch, then makes the merge
 commit. If one of them is dated before the table's last commit here, it
 needs `--clone DIR` (the result is built in a new clone). A plain git merge
 of such a branch is reported by the hooks and `csvh check`; undo it with
-`git reset --keep HEAD^` and use `csvh merge`.
+`git reset --keep HEAD^` and use `csvh merge` (or the rebase, as the
+message says).
 
-For branches with hand edits only, use plain git. The csvh merge driver merges by key, cell by cell, so changes
+For branches with hand edits only (`--no-verify`), use plain git. The csvh merge driver merges by key, cell by cell, so changes
 to different cells of the same row combine cleanly. When both sides change
 the same cell, git reports a conflict, the table stays a valid csv, and the
 decisions go into `.csvh/conflicts/<table>.csv`:

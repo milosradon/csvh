@@ -76,7 +76,7 @@ class LogItem:
     summary: Summary | None
     changes: list[RowChange] | None
     error: str = ""
-    kind: str = "hand edit"     # delivery, create or hand edit (TableState.kind)
+    kind: str = "hand edit"     # delivery, create, merge or hand edit
     source: tuple[str, str] | None = None   # snapshot --from: (rev as given, commit)
     group: list[str] = field(default_factory=list)   # group commit: the other tables
 

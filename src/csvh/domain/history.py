@@ -30,6 +30,7 @@ class TableState:
     parent_blob: str | None    # content id before (None: table didn't exist)
     path: str
     delivery: str = ""         # delivery record name (phase 4)
+    merge: bool = False        # a merge commit (more than one parent)
 
     def step(self) -> Step:
         return Step(self.commit, self.date, self.delivery)
@@ -44,11 +45,14 @@ class TableState:
             and self.parent_blob in (None, empty)
 
     def kind(self, empty: str) -> str:
-        """``delivery``, ``create`` (the table appears without rows) or ``hand edit``
-        (rows changed without a delivery record, docs/plan.md 5e)."""
+        """``delivery``, ``create`` (the table appears without rows), ``merge`` (a merge
+        commit that changed the table) or ``hand edit`` (rows changed without a
+        delivery record, docs/plan.md 5e)."""
         if self.delivery:
             return "delivery"
-        return "create" if self.parent_blob is None and self.blob == empty else "hand edit"
+        if self.parent_blob is None and self.blob == empty:
+            return "create"
+        return "merge" if self.merge else "hand edit"
 
 
 def empty_id(repo: Repo, spec: TableSpec) -> str:
@@ -88,11 +92,12 @@ def table_history(repo: Repo, name: str, revs: list[str]) -> list[TableState]:
         blob = repo.objects.object_id(f"{e.commit}:{spec.path}") if spec else None
         if blob is None:
             if prev is not None:   # the file was removed: its rows end here
-                out.append(TableState(e.commit, e.date, e.subject, None, prev, prev_path))
+                out.append(TableState(e.commit, e.date, e.subject, None, prev, prev_path,
+                                      merge=len(e.parents) > 1))
         # a delivery is an event even when it changed nothing (an identical full copy)
         elif blob != prev or e.commit in delivered:
             out.append(TableState(e.commit, e.date, e.subject, blob, prev, spec.path,
-                                  delivered.get(e.commit, "")))
+                                  delivered.get(e.commit, ""), len(e.parents) > 1))
         prev = blob
         if spec is not None:
             prev_path = spec.path

@@ -6,6 +6,13 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.5.1]
+
+### Changed
+- `csvh log` calls a merge commit that changed the table `merge` (also `kind` in `--format json`), not `hand edit`.
+- A branch whose deliveries are all edits (patches) is rebased onto the target and taken fast-forward (docs/plan.md, 5d). On a plain `git merge` of such a branch, the merge guard, `check` and the post-merge hook point to the rebase instead of `csvh merge`.
+- The examples are replayed with the current csvh: edits go through `csvh commit`, example 2 rebases a branch of edits.
+
 ## [0.5.0]
 
 ### Added

@@ -284,7 +284,7 @@ def test_merge_commit_is_not_a_delivery(repo, run):
     git("commit", "--no-verify", "-qam", "edit on main", cwd=repo)
     git("merge", "-q", "--no-ff", "-m", "merge b", "b", cwd=repo)
     log = run("log")[1].splitlines()
-    assert "merge b" in log[0] and "(hand edit)" in log[0]
+    assert "merge b" in log[0] and "(merge)" in log[0]
     merge = git("rev-parse", "HEAD", cwd=repo).stdout.strip()
     rows = [r.split(";") for r in run("timeline")[1].splitlines()[1:]]
     merged = [r for r in rows if r[-3] == merge]

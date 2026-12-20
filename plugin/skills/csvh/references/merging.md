@@ -5,6 +5,28 @@ standalone repository). The drivers registered by `csvh install` do the
 table-specific work, so make sure the clone has them (no `drivers not
 installed` warning).
 
+## Branches with edits only: `git rebase`
+
+When every delivery the branch adds is an edit (`csvh commit`,
+`csvh group-commit`: patch records), rebase it onto the target and take it
+fast-forward:
+
+```
+$ git switch catalog-cleanup && git rebase main
+$ git switch main && git merge --ff-only catalog-cleanup
+```
+
+- csvh's merge driver replays each edit cell by cell; every edit stays its
+  own patch delivery, dated by the rebase.
+- A cell changed on both sides stops the rebase with a conflict file. In a
+  rebase, `_ours` is the target (`main`), `_theirs` the edit being replayed.
+  Decide, `csvh resolve`, then `git rebase --continue`.
+- Don't rebase a branch with deliveries of files (snapshots, change sets):
+  their rows and strict checks would be lost; `csvh check` reports
+  snapshots that no longer match. Use `csvh merge`.
+- A plain `git merge` of such a branch is reported by the merge guard, which
+  points to the rebase.
+
 ## Branches with deliveries: `csvh merge`
 
 When the branch to merge has deliveries that this branch doesn't have, merge
@@ -81,7 +103,8 @@ A-100;cell;price;0.18;0.20;0.19;
 ```
 
 `_ours` is the branch you are on, `_theirs` the branch being merged, `_base`
-the value before either changed it. Fill in `_resolved`:
+the value before either changed it. In a rebase the roles swap: `_ours` is
+the branch rebased onto, `_theirs` the commit being replayed (see below). Fill in `_resolved`:
 
 | `_kind` | meaning | allowed in `_resolved` |
 |---|---|---|
@@ -96,7 +119,7 @@ Then:
 
 ```
 csvh resolve              # applies decisions, deletes the conflict file, stages the table
-git commit --no-edit
+git commit --no-edit      # in a rebase: git rebase --continue
 csvh check
 ```
 
@@ -115,6 +138,67 @@ Safety nets:
 - Deliveries are refused while a table has pending conflicts.
 - After `git merge --abort` the conflict file is stale: it blocks nothing,
   `csvh status` mentions it, `csvh resolve` removes it.
+
+## Rebase conflicts, by example
+
+In a rebase each commit of the branch is replayed on its own: base = the
+commit's old parent, `_ours` = the target so far (`main` plus the commits
+already replayed), `_theirs` = the commit. Only three things conflict; a
+change to different cells or rows, or the same change on both sides, merges
+cleanly. The branch below starts from:
+
+```
+currency;name;price;sku
+CHF;Hex nut M8;0.18;A-100
+CHF;Hex bolt M8x40;0.44;B-200
+CHF;Lock nut M8;0.27;F-600
+```
+
+**`cell`: both sides set the same cell to different values.** The branch
+rounds A-100's price to 0.19; a delivery on `main` sets it to 0.20:
+
+```
+$ git rebase main
+$ cat .csvh/conflicts/prices.csv
+sku;_kind;_column;_base;_ours;_theirs;_resolved
+A-100;cell;price;0.18;0.20;0.19;
+```
+
+**`delete-modify`: one side deletes a row the other changed.** The branch
+deletes F-600; a delivery on `main` raises its price to 0.29. Until decided,
+the table keeps the row; `keep` keeps it with main's price, `delete` drops it:
+
+```
+sku;_kind;_column;_base;_ours;_theirs;_resolved
+F-600;delete-modify;;;keep;delete;
+```
+
+**`add-add`: both sides add the same key with different values.** The branch
+adds `G-700;Wing nut M8;0.35`; an `insert` on `main` adds it with 0.36. Each
+differing cell is one line:
+
+```
+sku;_kind;_column;_base;_ours;_theirs;_resolved
+G-700;add-add;price;;0.36;0.35;
+```
+
+**A conflict that comes back.** The branch has two commits on the same cell
+(A-100 0.18 → 0.19, then 0.19 → 0.17); `main` sets 0.20. The first commit
+stops; deciding `ours` keeps 0.20. The second stops again, because its base
+is the branch's own 0.19, which is no longer there:
+
+```
+$ csvh resolve --ours
+prices: resolved 1 conflict(s); staged data/prices.csv
+$ git rebase --continue
+[detached HEAD 1b6b13d] Round nut price
+$ cat .csvh/conflicts/prices.csv
+sku;_kind;_column;_base;_ours;_theirs;_resolved
+A-100;cell;price;0.19;0.20;0.17;
+```
+
+To avoid deciding the same cell twice, squash a branch's edits of the same
+cells into one commit before rebasing.
 
 ## Comparing branches
 

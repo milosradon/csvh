@@ -1,7 +1,7 @@
 """L3 domain: tables in a repository, their history, checks and git driver logic."""
 
 from .backfill import ManifestEntry, applied_deliveries, read_manifest
-from .checks import Problem, blob_problem, check_commits, check_merges, check_staged
+from .checks import REBASE_HINT, Problem, blob_problem, check_commits, check_merges, check_staged
 from .deliveries import (COMMANDS, OP_COLUMN, ROW_COMMANDS, DeliveryRef, Prepared,
                          delivered, find_delivery, load_record, prepare, read_snapshot,
                          record_files, snapshot_source, verify)
@@ -31,7 +31,7 @@ __all__ = [
     "Rebuilt", "RebuildStep", "rebuild_history", "REBUILDS", "RebuildRecord", "rebuild_records", "record_rebuild",
     "Comparison", "ConstantViolation", "DomainError", "Problem", "Registry", "Repo", "State",
     "TableSpec", "TableState",
-    "attribute_line", "blob_problem", "check_commits", "check_merges", "check_name", "check_path",
+    "REBASE_HINT", "attribute_line", "blob_problem", "check_commits", "check_merges", "check_name", "check_path",
     "check_staged", "clean", "MergeResult", "merge_files", "write_conflicts", "compare", "content_states", "diff", "diff_blobs",
     "diff_files", "read_blob", "empty_id", "last_change", "require_date", "state_at", "steps", "table_history",
 ]

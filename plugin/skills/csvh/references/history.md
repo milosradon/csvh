@@ -30,8 +30,9 @@ Other states: `clean`, and `[unresolved conflicts; run 'csvh resolve']`.
 Commits that changed the table, newest first, along the **first-parent**
 history (a merge commit shows what the merge brought in; commits that didn't
 change the table are left out). Each line says whether the commit was a
-delivery (with its record name), the table's `create` (no rows yet), or a
-hand edit (rows changed by a plain `git commit`, without a delivery record).
+delivery (with its record name), the table's `create` (no rows yet), a
+`merge` (a merge commit that changed the table), or a hand edit (rows
+changed by a plain `git commit`, without a delivery record).
 
 ```
 $ csvh log
@@ -40,7 +41,7 @@ b4298d179d  2026-03-03 10:00  +0 -0 ~1  Bolt price correction  (hand edit)
 ```
 
 `--changes` adds the row changes under each commit. `--format json` gives
-`commit`, `date`, `subject`, `kind` (`delivery`, `create` or `hand edit`),
+`commit`, `date`, `subject`, `kind` (`delivery`, `create`, `merge` or `hand edit`),
 `delivery` (or null), `summary`
 (`inserted`/`deleted`/`updated`). Takes a revision range (default HEAD).
 
