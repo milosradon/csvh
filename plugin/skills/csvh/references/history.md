@@ -4,6 +4,12 @@ All views print to stdout. `-o NAME` writes to `.csvh/out/NAME` (gitignored)
 instead; a path with a directory is written as given. Revisions are git
 revisions (`HEAD~3`, `main`, a commit id, `A..B` ranges where noted).
 
+`--format table` (`show`, `timeline`, `delivery show`, `history export`)
+shows as many columns as fit the terminal, always including the key, and
+says how many it left out; `--cols N` or `--cols all` changes that. The
+defaults of `--head` and `--cols` can be set with `git config csvh.head` and
+`git config csvh.cols`.
+
 Diff notation used throughout: `+` inserted row, `-` deleted row, `~` updated
 row, followed by the key, then the cells:
 
@@ -43,7 +49,14 @@ b4298d179d  2026-03-03 10:00  +0 -0 ~1  Bolt price correction  (hand edit)
 `--changes` adds the row changes under each commit. `--format json` gives
 `commit`, `date`, `subject`, `kind` (`delivery`, `create`, `merge` or `hand edit`),
 `delivery` (or null), `summary`
-(`inserted`/`deleted`/`updated`). Takes a revision range (default HEAD).
+(`inserted`/`deleted`/`updated`), `from` for a `snapshot --from`, `group` (the
+other tables) for a group commit, and `changes` with `--changes`. Takes a
+revision range (default HEAD).
+
+The text shows only the **latest 27 commits** and then a line
+`… N older commits not shown (--head all shows them)`. `--head N` shows the
+latest N, `--head all` every commit. `--format json` gives every commit unless
+`--head` is given.
 
 ## show
 
@@ -54,7 +67,7 @@ name, rows by key).
 csvh show                       # HEAD
 csvh show HEAD~3
 csvh show --at 2026-03-10       # the table's last commit at or before the date
-csvh show --format table        # aligned, for reading
+csvh show --format table        # aligned, for reading; only the columns that fit the terminal
 csvh show --format json
 ```
 
@@ -86,7 +99,9 @@ $ csvh trace --key A-100
 88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
 ```
 
-`--format csv|json`, optional revision range.
+`--format csv|json`, optional revision range. Like `log`, the text shows only
+the latest 27 changes (`--head N|all`); csv and json give every change unless
+`--head` is given.
 
 ## timeline
 

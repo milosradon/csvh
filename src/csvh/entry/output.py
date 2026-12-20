@@ -74,6 +74,11 @@ class Sink:
     def __init__(self, stream: IO[str], tty: bool, color: bool):
         self.stream, self.tty, self.color = stream, tty, color
 
+    @property
+    def width(self) -> int | None:
+        """The terminal's width in characters; None when not writing to a terminal."""
+        return shutil.get_terminal_size().columns if self.tty else None
+
     def line(self, text: str = "") -> None:
         self.stream.write(text + "\n")
 
@@ -156,7 +161,35 @@ def _git_for_windows_tool(prog: str, which) -> Path | None:
 
 # ---- formats ----------------------------------------------------------------------
 
-def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: str) -> None:
+def table_columns(widths: list[int], keep: list[bool], cols: int | str | None,
+                  width: int | None) -> list[int]:
+    """Indexes of the columns the table format shows (docs/plan.md, 12).
+
+    ``cols``: a count, "fit" (as many as ``width`` allows; all without a width) or None
+    (all). The ``keep`` columns are always shown; the others are taken from the left.
+    """
+    if cols is None or (cols == "fit" and width is None):
+        return list(range(len(widths)))
+    chosen = {i for i, k in enumerate(keep) if k}
+    used = sum(widths[i] for i in chosen) + 2 * max(0, len(chosen) - 1)
+    for i in range(len(widths)):
+        if i in chosen:
+            continue
+        if cols == "fit":
+            extra = widths[i] + (2 if chosen else 0)
+            if used + extra > width:
+                break
+            used += extra
+        elif len(chosen) >= cols:
+            break
+        chosen.add(i)
+    return sorted(chosen)
+
+
+def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: str,
+               cols: int | str | None = None, keep: Iterable[str] = ()) -> None:
+    """Rows in ``fmt``. In the table format, ``cols`` and ``keep`` choose the columns
+    (see table_columns); csv and json always have every column."""
     if fmt == "csv":
         write_csv(sink.stream, header, rows)
     elif fmt == "json":
@@ -168,10 +201,19 @@ def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: st
     else:                                        # table / text: aligned columns
         rows = list(rows)
         widths = [max([len(h)] + [len(r[i]) for r in rows]) for i, h in enumerate(header)]
-        sink.line("  ".join(h.ljust(w) for h, w in zip(header, widths)).rstrip())
-        sink.line("  ".join("-" * w for w in widths))
+        keep = set(keep)
+        shown = table_columns(widths, [h in keep for h in header], cols, sink.width)
+
+        def line(values) -> str:
+            return "  ".join(values[i].ljust(widths[i]) for i in shown).rstrip()
+        sink.line(line(header))
+        sink.line("  ".join("-" * widths[i] for i in shown))
         for r in rows:
-            sink.line("  ".join(v.ljust(w) for v, w in zip(r, widths)).rstrip())
+            sink.line(line(r))
+        left = len(header) - len(shown)
+        if left:
+            sink.line(f"\u2026 {left} column{'s' if left > 1 else ''} not shown "
+                      f"(--cols all shows them)")
 
 
 def _q(v: str) -> str:

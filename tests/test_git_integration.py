@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from conftest import git, make_table
 
 from csvh.gitx import diff_parse_unified
@@ -112,6 +114,62 @@ def test_log_show_trace_timeline(repo, run):
     assert len(rows) == 1 + 4
     assert git("status", "--porcelain", cwd=repo).stdout == ""     # out/ and inbox/ ignored
 
+
+
+def test_head_limits_log_and_trace(repo, run):
+    for age in range(11, 41):                       # 30 more commits, each updates id=1
+        (repo / "data/people.csv").write_text(f"id;name;age\n1;a;{age}\n2;b;20\n")
+        git("commit", "--no-verify", "-qam", f"age {age}", cwd=repo)
+    log = run("log")[1].splitlines()                # 32 commits; text shows the latest 27
+    assert len(log) == 28 and "age 40" in log[0] and "age 14" in log[26]
+    assert log[27] == "\u2026 5 older commits not shown (--head all shows them)"
+    log = run("log", "--head", "2", "--changes")[1].splitlines()
+    assert len(log) == 5 and "age 40" in log[0] and "age 39" in log[2]
+    assert log[1].strip() == "~ id=1  age: 39 -> 40"
+    assert len(run("log", "--head", "all")[1].splitlines()) == 32
+    assert run("log", "--head", "0")[1] == "\u2026 32 older commits not shown (--head all shows them)\n"
+    assert json.loads(run("log", "--format", "json", "--head", "0")[1]) == []
+    assert len(run("log", "--head", "40")[1].splitlines()) == 32         # no note
+    assert len(json.loads(run("log", "--format", "json")[1])) == 32      # json: all
+    assert len(json.loads(run("log", "--format", "json", "--head", "3")[1])) == 3
+    tr = run("trace", "--key", "1")[1].splitlines()  # 31 changes, oldest first
+    assert len(tr) == 28 and "age: 13 -> 14" in tr[0] and "age: 39 -> 40" in tr[26]
+    assert tr[27] == "\u2026 4 older changes not shown (--head all shows them)"
+    assert len(run("trace", "--key", "1", "--head", "all")[1].splitlines()) == 31
+    assert run("trace", "--key", "1", "--format", "csv", "--head", "0")[1].count("\n") == 1
+    tr = run("trace", "--key", "1", "--head", "1")[1].splitlines()
+    assert tr[1] == "\u2026 30 older changes not shown (--head all shows them)"
+    assert len(run("trace", "--key", "1", "--format", "csv")[1].splitlines()) == 1 + 31
+    with pytest.raises(SystemExit) as e:
+        run("log", "--head", "-1")
+    assert e.value.code == 2
+    git("config", "csvh.head", "3", cwd=repo)                     # the preferred default
+    assert len(run("log")[1].splitlines()) == 4
+    assert len(run("log", "--head", "all")[1].splitlines()) == 32
+    assert len(json.loads(run("log", "--format", "json")[1])) == 32      # text only
+    git("config", "csvh.head", "many", cwd=repo)
+    code, _, err = run("log")
+    assert code == 1 and "git config csvh.head is not a count or 'all': 'many'" in err
+
+
+def test_cols_limits_the_table_format(repo, run):
+    out = run("show", "--format", "table", "--cols", "1")[1].splitlines()
+    assert out[0].split() == ["id"]                                 # the key always stays
+    assert out[-1] == "\u2026 2 columns not shown (--cols all shows them)"
+    out = run("show", "--format", "table", "--cols", "2")[1].splitlines()
+    assert out[0].split() == ["age", "id"] and out[-1].startswith("\u2026 1 column not")
+    out = run("show", "--format", "table")[1].splitlines()      # fit: no terminal, all
+    assert out[0].split() == ["age", "id", "name"] and len(out) == 4
+    assert run("show", "--format", "csv", "--cols", "1")[1] == "age;id;name\n10;1;a\n20;2;b\n"
+    out = run("timeline", "--format", "table", "--cols", "0")[1].splitlines()
+    assert out[0].split() == ["id", "_valid_from", "_valid_to", "_from_commit", "_to_commit",
+                              "_delivery"]
+    git("config", "csvh.cols", "1", cwd=repo)
+    assert run("show", "--format", "table")[1].splitlines()[0].split() == ["id"]
+    assert len(run("show", "--format", "table", "--cols", "all")[1].splitlines()) == 4
+    git("config", "csvh.cols", "wide", cwd=repo)
+    code, _, err = run("show", "--format", "table")
+    assert code == 1 and "git config csvh.cols is not a count or 'fit' or 'all'" in err
 
 def test_trace_by_key(repo, run, monkeypatch):
     (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n3;c;30\n")

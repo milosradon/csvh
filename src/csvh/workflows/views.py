@@ -81,13 +81,16 @@ class LogItem:
     group: list[str] = field(default_factory=list)   # group commit: the other tables
 
 
-def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False
-        ) -> tuple[TableSpec, list[LogItem]]:
-    """Commits that changed the table, newest first."""
+def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = False,
+        head: int | None = None) -> tuple[TableSpec, list[LogItem], int]:
+    """Commits that changed the table, newest first: the latest ``head`` of them (all if
+    None), and how many older ones were left out."""
     spec = repo.registry().select(name)
     items = []
     empty = empty_id(repo, spec)
-    for s in table_history(repo, spec.name, revs):
+    states = table_history(repo, spec.name, revs)
+    omitted = max(0, len(states) - head) if head is not None else 0
+    for s in states[omitted:]:
         try:
             ch = diff_blobs(repo, spec.schema, s.parent_blob, s.blob, s.path)
         except CsvhError as e:
@@ -97,7 +100,7 @@ def log(repo: Repo, name: str | None, revs: list[str], with_changes: bool = Fals
         items.append(LogItem(s, rows_diff_summarize(ch), ch if with_changes else None,
                              kind=s.kind(empty), source=_source(repo, spec, s),
                              group=_group(repo, spec, s)))
-    return spec, list(reversed(items))
+    return spec, list(reversed(items)), omitted
 
 
 def _group(repo: Repo, spec: TableSpec, s: TableState) -> list[str]:

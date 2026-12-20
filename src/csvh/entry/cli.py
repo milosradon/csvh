@@ -12,9 +12,9 @@ from pathlib import Path
 from .. import CsvhError, __version__, gitx
 from ..algebra import OVERRIDE_COLUMNS, Summary, date_format, date_utc, rows_diff_summarize
 from ..csvio import UTF8, normalize_encoding
-from ..domain import (INSTALL_LEVEL, ConstantViolation, EditionError, Registry, Repo, clean,
-                      describe_editions, diff_files, merge_files, merge_registries,
-                      require_install_level, write_conflicts)
+from ..domain import (INSTALL_LEVEL, ConstantViolation, DomainError, EditionError, Registry,
+                      Repo, clean, describe_editions, diff_files, merge_files,
+                      merge_registries, require_install_level, write_conflicts)
 from ..gitx import GitError
 from .. import workflows as wf
 from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
@@ -35,6 +35,43 @@ _open_repos = contextlib.ExitStack()
 
 def _repo() -> Repo:
     return _open_repos.enter_context(Repo.find())
+
+
+DEFAULT_HEAD = 27   # entries of log and trace in the text format (docs/plan.md, 5a)
+
+
+def _count(text: str, words: tuple[str, ...]) -> int | str | None:
+    """A count, or one of ``words``; None if it is neither."""
+    if text in words:
+        return text
+    try:
+        n = int(text)
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
+def _count_arg(*words: str):
+    """An argparse type: a count or one of ``words``."""
+    def parse(text: str) -> int | str:
+        v = _count(text, words)
+        if v is None:
+            raise argparse.ArgumentTypeError(
+                f"not a count or {' or '.join(repr(w) for w in words)}: {text!r}")
+        return v
+    return parse
+
+
+def _setting(repo: Repo, key: str, *words: str) -> int | str | None:
+    """A preference from git config (docs/plan.md, 12): a count or one of ``words``."""
+    text = gitx.git_config_get(repo.git, key)
+    if text is None:
+        return None
+    v = _count(text, words)
+    if v is None:
+        raise DomainError(f"git config {key} is not a count or "
+                          f"{' or '.join(repr(w) for w in words)}: {text!r}")
+    return v
 
 
 def _sink(args, repo: Repo | None, pager: bool = True):
@@ -237,9 +274,9 @@ def cmd_commit(args) -> int:
 
 def cmd_delivery_show(args) -> int:
     repo = _repo()
-    _, header, rows = wf.delivery_show(repo, args.id)
+    spec, header, rows = wf.delivery_show(repo, args.id)
     with _sink(args, repo) as sink:
-        write_rows(sink, header, rows, args.format)
+        _table_rows(args, repo, sink, header, rows, _keep(spec, header))
     return EXIT_OK
 
 
@@ -270,13 +307,52 @@ def cmd_show(args) -> int:
     repo = _repo()
     spec, _, rows = wf.show(repo, args.table, args.rev, args.at)
     with _sink(args, repo) as sink:
-        write_rows(sink, spec.columns, rows, args.format)
+        _table_rows(args, repo, sink, spec.columns, rows, spec.key)
     return EXIT_OK
+
+
+def _head(args, repo: Repo) -> int | None:
+    """The --head limit (None: no limit): given, else in the text format git config
+    csvh.head or 27 (docs/plan.md, 5a)."""
+    head = args.head
+    if head is None:
+        if args.format != "text":
+            return None
+        head = _setting(repo, "csvh.head", "all")
+    if head is None:
+        return DEFAULT_HEAD
+    return None if head == "all" else head
+
+
+def _cols(args, repo: Repo) -> int | str | None:
+    """The --cols choice for the table format (None: all): given, else git config
+    csvh.cols, else 'fit' (docs/plan.md, 12)."""
+    cols = args.cols if args.cols is not None else _setting(repo, "csvh.cols", "fit", "all")
+    if cols is None:
+        return "fit"
+    return None if cols == "all" else cols
+
+
+def _table_rows(args, repo: Repo, sink, header, rows, keep=()) -> None:
+    """write_rows, with --cols for the table format."""
+    cols = _cols(args, repo) if args.format == "table" else None
+    write_rows(sink, header, rows, args.format, cols, keep)
+
+
+def _omitted(sink, n: int, what: str) -> None:
+    if n:
+        sink.line(f"\u2026 {n} older {what} not shown (--head all shows them)")
+
+
+def _keep(spec, header) -> list[str]:
+    """The columns the table format always shows: the key and those csvh adds."""
+    return [*spec.key, *(h for h in header if h not in spec.columns)]
 
 
 def cmd_log(args) -> int:
     repo = _repo()
-    spec, items = wf.log(repo, args.table, args.revs, with_changes=args.changes)
+    spec, items, omitted = wf.log(repo, args.table, args.revs, with_changes=args.changes,
+                                  head=_head(args, repo))
     with _sink(args, repo) as sink:
         if args.format == "json":
             json.dump([{"commit": i.state.commit, "date": i.state.date,
@@ -304,6 +380,7 @@ def cmd_log(args) -> int:
                 sink.line(f"    {i.error}")
             if i.changes:
                 write_changes(sink, spec.schema, i.changes, "text", indent="    ")
+        _omitted(sink, omitted, "commit" if omitted == 1 else "commits")
     return EXIT_OK
 
 
@@ -335,6 +412,9 @@ def cmd_trace(args) -> int:
                                            key_values=args.key, encoding=args.encoding)
     for w in warnings:
         warn(w)
+    head = _head(args, repo)
+    omitted = max(0, len(events) - head) if head is not None else 0
+    events = events[omitted:]
     with _sink(args, repo) as sink:
         if args.format in ("csv", "json"):
             header = ("_commit", "_date", "_delivery", "_op") + spec.columns
@@ -347,14 +427,15 @@ def cmd_trace(args) -> int:
             via = f"  (delivery {s.delivery})" if s.delivery else ""
             sink.line(f"{s.commit[:10]}  {_short_date(s.date)}  "
                       f"{sink.paint(mark, f'{mark} {text}')}{via}")
+        _omitted(sink, omitted, "change" if omitted == 1 else "changes")
     return EXIT_OK
 
 
 def cmd_timeline(args) -> int:
     repo = _repo()
-    _, header, rows = wf.timeline_view(repo, args.table, args.revs)
+    spec, header, rows = wf.timeline_view(repo, args.table, args.revs)
     with _sink(args, repo) as sink:
-        write_rows(sink, header, rows, args.format)
+        _table_rows(args, repo, sink, header, rows, _keep(spec, header))
     return EXIT_OK
 
 
@@ -362,7 +443,7 @@ def cmd_history_export(args) -> int:
     repo = _repo()
     header, rows = wf.history_export(repo, args.table)
     with _sink(args, repo) as sink:
-        write_rows(sink, header, rows, args.format)
+        _table_rows(args, repo, sink, header, rows)
     return EXIT_OK
 
 
@@ -688,8 +769,19 @@ def build_parser() -> argparse.ArgumentParser:
                             "(what a replayed delivery sets back of the rewrite before it; "
                             "see docs/plan.md, 5e)")
 
+    def head_option(s, what):
+        s.add_argument("--head", type=_count_arg("all"), metavar="N",
+                       help=f"only the latest N {what}, or 'all' (default: git config "
+                            f"csvh.head, else {DEFAULT_HEAD}, in the text format; all in csv "
+                            f"and json)")
+
     def out(s, formats, default):
         s.add_argument("--format", choices=formats, default=default)
+        if "table" in formats:
+            s.add_argument("--cols", type=_count_arg("fit", "all"), metavar="N",
+                           help="table format: show N columns, 'fit' as many as the terminal "
+                                "is wide, or 'all' (default: git config csvh.cols, else fit); "
+                                "key columns are always shown")
         s.add_argument("-o", "--output", metavar="FILE",
                        help="write to FILE (a bare name goes to .csvh/out/)")
 
@@ -835,6 +927,7 @@ def build_parser() -> argparse.ArgumentParser:
     table(s)
     s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
     s.add_argument("--changes", action="store_true", help="show each commit's changes")
+    head_option(s, "commits")
     out(s, ("text", "json"), "text")
 
     s = cmd("diff", cmd_diff, "row changes between revisions or a revision and the working file")
@@ -852,6 +945,7 @@ def build_parser() -> argparse.ArgumentParser:
                                   "path is also looked up in .csvh/inbox/)")
     encoding_option(s)
     s.add_argument("revs", nargs="*", metavar="REV")
+    head_option(s, "row changes")
     out(s, ("text", "csv", "json"), "text")
 
     s = cmd("timeline", cmd_timeline, "the whole history as one table of row versions")

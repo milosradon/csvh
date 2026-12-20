@@ -6,6 +6,17 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.5.2]
+
+### Added
+- `--head N` for `csvh log` and `csvh trace`: only the latest N commits or row changes (docs/plan.md, 5a). In the text format the default is 27, and a last line says how many older entries were left out; `--head all` shows all; `--head 0` shows none. `csv` and `json` still give everything unless `--head` is given. `log` computes counts and changes only for the commits it shows.
+- `--cols N|fit|all` for the `table` format (`show`, `delivery show`, `timeline`, `history export`): by default as many columns as fit the terminal width, all of them without a terminal. The key columns and the columns csvh adds are always shown; a last line says how many columns were left out (docs/plan.md, 12).
+- Preferences in git config (per repository or `--global`): `csvh.head` and `csvh.cols` set the defaults of `--head` (text format) and `--cols`.
+
+### Plugin
+- The plugin's version now equals csvh's (docs/plan.md, 13); it was 0.1.0 since it was created.
+- `--head`, `--cols` and the git config settings: the text of `log` and `trace` and the `table` format may leave entries or columns out; csv and json are complete. The `log --format json` fields `from`, `group` and `changes` are described.
+
 ## [0.5.1]
 
 ### Changed
