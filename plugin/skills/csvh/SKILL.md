@@ -62,8 +62,8 @@ If there is no `.git` but there is `.csvh/git`, the repository is
 4. **Read machine output, not text output.** Views take
    `--format csv|json` (see each command's `--help`); parse those instead of
    the aligned text. Pass `--no-pager` (a global option, before the command)
-   if output might be paged. The text of `log` and `trace` shows only the
-   latest 27 entries, and `--format table` only the columns that fit the
+   if output might be paged. The text of `log` and `trace` (and the table
+   of `trace`) shows only the latest 27 entries, and `--format table` only the columns that fit the
    terminal; csv and json are complete. The user may have changed these
    defaults (`git config csvh.head`, `csvh.cols`), so don't conclude from
    the text that there is nothing older.

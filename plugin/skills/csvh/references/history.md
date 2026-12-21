@@ -4,8 +4,8 @@ All views print to stdout. `-o NAME` writes to `.csvh/out/NAME` (gitignored)
 instead; a path with a directory is written as given. Revisions are git
 revisions (`HEAD~3`, `main`, a commit id, `A..B` ranges where noted).
 
-`--format table` (`show`, `timeline`, `delivery show`, `history export`)
-shows as many columns as fit the terminal, always including the key, and
+`--format table` (`show`, `timeline`, `delivery show`, `history export`,
+`diff`, `trace`) shows as many columns as fit the terminal, always including the key, and
 says how many it left out; `--cols N` or `--cols all` changes that. The
 defaults of `--head` and `--cols` can be set with `git config csvh.head` and
 `git config csvh.cols`.
@@ -33,7 +33,8 @@ Other states: `clean`, and `[unresolved conflicts; run 'csvh resolve']`.
 
 ## log
 
-Commits that changed the table, newest first, along the **first-parent**
+Commits that changed the table, newest first (`--order asc` for oldest
+first), along the **first-parent**
 history (a merge commit shows what the merge brought in; commits that didn't
 change the table are left out). Each line says whether the commit was a
 delivery (with its record name), the table's `create` (no rows yet), a
@@ -80,7 +81,14 @@ csvh diff A B                   # between two commits
 csvh diff A B --summary         # +2 -2 ~1
 csvh diff A B --format csv      # change set with _op column (feed to csvh apply)
 csvh diff A B --format json     # [{op, key, old, new, cells:[{column, old, new}]}]
+csvh diff A B --format table    # table of differences, for reading
 ```
+
+`--format table` of `diff` and `trace` is a **table of differences**: one
+aligned row per change with `_op` and the table's columns. Inserts show the
+new row, deletes the old one; an update shows the key and `old -> new` in the
+changed cells, and leaves the unchanged cells empty. The key columns and the
+changed columns are always shown.
 
 Plain `git diff` and `git log -p` also show row diffs, through csvh's diff
 driver.
@@ -95,13 +103,15 @@ stdin. `--key` and `--file` can be combined.
 
 ```
 $ csvh trace --key A-100
-6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
 88fc74024c  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
+6329371d9c  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15
 ```
 
-`--format csv|json`, optional revision range. Like `log`, the text shows only
-the latest 27 changes (`--head N|all`); csv and json give every change unless
-`--head` is given.
+`--format csv|json|table` (table: a table of differences with `_commit`,
+`_date`, `_delivery` in front, see diff), optional revision range. Like
+`log`, the text and table show only the latest 27 changes (`--head N|all`);
+csv and json give every change unless `--head` is given. Newest first;
+`--order asc` prints oldest first (`--head` still keeps the latest).
 
 ## timeline
 

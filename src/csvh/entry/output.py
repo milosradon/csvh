@@ -187,9 +187,11 @@ def table_columns(widths: list[int], keep: list[bool], cols: int | str | None,
 
 
 def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: str,
-               cols: int | str | None = None, keep: Iterable[str] = ()) -> None:
+               cols: int | str | None = None, keep: Iterable[str] = (),
+               marks: list[str] | None = None) -> None:
     """Rows in ``fmt``. In the table format, ``cols`` and ``keep`` choose the columns
-    (see table_columns); csv and json always have every column."""
+    (see table_columns), and ``marks`` (one per row) colours each row; csv and json
+    always have every column."""
     if fmt == "csv":
         write_csv(sink.stream, header, rows)
     elif fmt == "json":
@@ -208,8 +210,8 @@ def write_rows(sink: Sink, header: tuple[str, ...], rows: Iterable[Row], fmt: st
             return "  ".join(values[i].ljust(widths[i]) for i in shown).rstrip()
         sink.line(line(header))
         sink.line("  ".join("-" * widths[i] for i in shown))
-        for r in rows:
-            sink.line(line(r))
+        for n, r in enumerate(rows):
+            sink.line(sink.paint(marks[n], line(r)) if marks else line(r))
         left = len(header) - len(shown)
         if left:
             sink.line(f"\u2026 {left} column{'s' if left > 1 else ''} not shown "
@@ -232,6 +234,32 @@ def change_text(schema: Schema, c: RowChange) -> tuple[str, str]:
                       ", ".join(f"{k}={_q(v)}" for k, v in rest)).rstrip()
     cells = "; ".join(f"{k}: {_q(o)} -> {_q(n)}" for k, o, n in c.cells(schema))
     return "~", f"{schema.key_desc(c.key)}  {cells}"
+
+
+MARKS = {INSERT: "+", DELETE: "-"}
+
+
+def difference_rows(schema: Schema, changes: Iterable[RowChange]
+                    ) -> tuple[list[Row], list[str], list[str]]:
+    """A table of differences (docs/plan.md, 5a): (rows of ``_op`` + the table's
+    columns, the mark of each row, the columns some update changed).
+
+    Inserts show their new row, deletes their old one; updates show the key and
+    ``old -> new`` in the changed cells, and leave the other cells empty.
+    """
+    rows, marks, changed = [], [], {}
+    index = {k: i for i, k in enumerate(schema.columns)}
+    for c in changes:
+        if c.op in MARKS:
+            row = list(c.new if c.op == INSERT else c.old)
+        else:
+            row = [v if k in schema.key else "" for k, v in zip(schema.columns, c.new)]
+            for k, o, n in c.cells(schema):
+                row[index[k]] = f"{_q(o)} -> {_q(n)}"
+                changed[k] = None
+        rows.append((c.op, *row))
+        marks.append(MARKS.get(c.op, "~"))
+    return rows, marks, [k for k in schema.columns if k in changed]
 
 
 def change_json(schema: Schema, c: RowChange) -> dict:

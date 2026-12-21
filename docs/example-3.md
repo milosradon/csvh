@@ -151,8 +151,8 @@ The history of one product:
 
 ```
 $ csvh trace --key B-200
-617d1c365f  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
 16a2cc57c4  2026-03-31 00:00  ~ sku=B-200  price: 0.40 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
+617d1c365f  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
 ```
 
 ## 3. Everyday work goes on
@@ -352,10 +352,10 @@ CHF       Washer M8        0.05   C-300
 CHF       Threaded rod M8  2.10   D-400
 
 $ csvh trace --key B-200
-617d1c365f  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
-e2ef2d65d2  2026-03-15 00:00  ~ sku=B-200  price: 0.40 -> 0.41  (delivery 20260315T000000Z-e14230-erp)
-2c48316f87  2026-03-31 00:00  ~ sku=B-200  price: 0.41 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
 9446630f21  2026-05-12 00:00  ~ sku=B-200  price: 0.42 -> 0.45  (delivery 20260512T000000Z-446047-supplier-x)
+2c48316f87  2026-03-31 00:00  ~ sku=B-200  price: 0.41 -> 0.42  (delivery 20260331T000000Z-322d8e-erp)
+e2ef2d65d2  2026-03-15 00:00  ~ sku=B-200  price: 0.40 -> 0.41  (delivery 20260315T000000Z-e14230-erp)
+617d1c365f  2026-01-31 00:00  + sku=B-200  currency=CHF, name=Bolt M8, price=0.40  (delivery 20260131T000000Z-f6ea49-erp)
 
 $ csvh timeline | cut -d';' -f1-6
 currency;name;price;sku;_valid_from;_valid_to

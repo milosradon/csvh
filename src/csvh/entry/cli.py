@@ -17,8 +17,8 @@ from ..domain import (INSTALL_LEVEL, ConstantViolation, DomainError, EditionErro
                       merge_registries, require_install_level, write_conflicts)
 from ..gitx import GitError
 from .. import workflows as wf
-from .output import (Sink, change_json, change_text, input_path, open_sink, warn,
-                     warn_if_unignored, write_changes, write_rows)
+from .output import (Sink, change_json, change_text, difference_rows, input_path,
+                     open_sink, warn, warn_if_unignored, write_changes, write_rows)
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GIT, EXIT_CONSTANT, EXIT_EDITION = 0, 1, 2, 3, 4, 5
 INTERNAL = {"filter-clean", "diff-driver", "merge-driver", "merge-registry", "hook"}
@@ -316,7 +316,7 @@ def _head(args, repo: Repo) -> int | None:
     csvh.head or 27 (docs/plan.md, 5a)."""
     head = args.head
     if head is None:
-        if args.format != "text":
+        if args.format not in ("text", "table"):
             return None
         head = _setting(repo, "csvh.head", "all")
     if head is None:
@@ -333,10 +333,36 @@ def _cols(args, repo: Repo) -> int | str | None:
     return None if cols == "all" else cols
 
 
-def _table_rows(args, repo: Repo, sink, header, rows, keep=()) -> None:
+def _table_rows(args, repo: Repo, sink, header, rows, keep=(), marks=None) -> None:
     """write_rows, with --cols for the table format."""
     cols = _cols(args, repo) if args.format == "table" else None
-    write_rows(sink, header, rows, args.format, cols, keep)
+    write_rows(sink, header, rows, args.format, cols, keep, marks)
+
+
+def _difference_table(args, repo: Repo, sink, spec, changes, front=()) -> None:
+    """A table of differences (docs/plan.md, 5a). ``front``: (header, one tuple of
+    values per change) of the columns before ``_op``."""
+    rows, marks, changed = difference_rows(spec.schema, changes)
+    if front:
+        header, values = front
+        rows = [v + r for v, r in zip(values, rows)]
+    else:
+        header = ()
+    header = (*header, "_op", *spec.columns)
+    keep = [*header[:header.index("_op") + 1], *spec.key, *changed]
+    _table_rows(args, repo, sink, header, rows, keep, marks)
+
+
+def _newest_first(events: list) -> list:
+    """Trace events (oldest first) newest first; the changes of one commit keep
+    their key order (docs/plan.md, 5a)."""
+    groups: list[list] = []
+    for e in events:
+        if groups and groups[-1][0][0].commit == e[0].commit:
+            groups[-1].append(e)
+        else:
+            groups.append([e])
+    return [e for g in reversed(groups) for e in g]
 
 
 def _omitted(sink, n: int, what: str) -> None:
@@ -353,6 +379,8 @@ def cmd_log(args) -> int:
     repo = _repo()
     spec, items, omitted = wf.log(repo, args.table, args.revs, with_changes=args.changes,
                                   head=_head(args, repo))
+    if args.order == "asc":
+        items = items[::-1]
     with _sink(args, repo) as sink:
         if args.format == "json":
             json.dump([{"commit": i.state.commit, "date": i.state.date,
@@ -395,6 +423,8 @@ def cmd_diff(args) -> int:
                 sink.line()
             else:
                 sink.line(str(s))
+        elif args.format == "table":
+            _difference_table(args, repo, sink, spec, changes)
         else:
             write_changes(sink, spec.schema, changes, args.format)
     return EXIT_OK
@@ -415,12 +445,20 @@ def cmd_trace(args) -> int:
     head = _head(args, repo)
     omitted = max(0, len(events) - head) if head is not None else 0
     events = events[omitted:]
+    if args.order == "desc":
+        events = _newest_first(events)
     with _sink(args, repo) as sink:
         if args.format in ("csv", "json"):
             header = ("_commit", "_date", "_delivery", "_op") + spec.columns
             rows = [(s.commit, s.date, s.delivery, c.op) + (c.new or c.old)
                     for s, c in events]
             write_rows(sink, header, rows, args.format)
+            return EXIT_OK
+        if args.format == "table":
+            front = [(s.commit[:10], _short_date(s.date), s.delivery) for s, _ in events]
+            _difference_table(args, repo, sink, spec, [c for _, c in events],
+                              (("_commit", "_date", "_delivery"), front))
+            _omitted(sink, omitted, "change" if omitted == 1 else "changes")
             return EXIT_OK
         for s, c in events:
             mark, text = change_text(spec.schema, c)
@@ -772,8 +810,12 @@ def build_parser() -> argparse.ArgumentParser:
     def head_option(s, what):
         s.add_argument("--head", type=_count_arg("all"), metavar="N",
                        help=f"only the latest N {what}, or 'all' (default: git config "
-                            f"csvh.head, else {DEFAULT_HEAD}, in the text format; all in csv "
-                            f"and json)")
+                            f"csvh.head, else {DEFAULT_HEAD}, in the text and table "
+                            f"formats; all in csv and json)")
+
+    def order_option(s, default):
+        s.add_argument("--order", choices=("desc", "asc"), default=default,
+                       help="newest first (desc, the default) or oldest first (asc)")
 
     def out(s, formats, default):
         s.add_argument("--format", choices=formats, default=default)
@@ -928,13 +970,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("revs", nargs="*", metavar="REV", help="git revision range (default HEAD)")
     s.add_argument("--changes", action="store_true", help="show each commit's changes")
     head_option(s, "commits")
+    order_option(s, "desc")
     out(s, ("text", "json"), "text")
 
     s = cmd("diff", cmd_diff, "row changes between revisions or a revision and the working file")
     table(s)
     s.add_argument("revs", nargs="*", metavar="REV")
     s.add_argument("--summary", action="store_true", help="only counts: +inserted -deleted ~updated")
-    out(s, ("text", "csv", "json"), "text")
+    out(s, ("text", "csv", "json", "table"), "text")
 
     s = cmd("trace", cmd_trace, "history of particular rows, given by --key or --file")
     table(s)
@@ -946,7 +989,8 @@ def build_parser() -> argparse.ArgumentParser:
     encoding_option(s)
     s.add_argument("revs", nargs="*", metavar="REV")
     head_option(s, "row changes")
-    out(s, ("text", "csv", "json"), "text")
+    order_option(s, "desc")
+    out(s, ("text", "csv", "json", "table"), "text")
 
     s = cmd("timeline", cmd_timeline, "the whole history as one table of row versions")
     table(s)

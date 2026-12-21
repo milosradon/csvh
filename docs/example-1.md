@@ -464,10 +464,10 @@ repeat it for more rows:
 
 ```
 $ csvh trace --key A-100
-74a8606803  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15  (delivery 20260302T080000Z-60b8b4-prices)
-74847bb412  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
-a58571dfd6  2026-03-16 08:00  ~ sku=A-100  price: 0.16 -> 0.17  (delivery 20260316T070000Z-b48600-supplier-x)
 92a73cdf7b  2026-04-01 08:00  ~ sku=A-100  price: 0.17 -> 0.18  (delivery 20260401T060000Z-fe4019-supplier-x)
+a58571dfd6  2026-03-16 08:00  ~ sku=A-100  price: 0.16 -> 0.17  (delivery 20260316T070000Z-b48600-supplier-x)
+74847bb412  2026-03-09 08:00  ~ sku=A-100  price: 0.15 -> 0.16  (delivery 20260309T070000Z-d1aa05-supplier-x)
+74a8606803  2026-03-02 09:00  + sku=A-100  currency=CHF, name=Nut M8, price=0.15  (delivery 20260302T080000Z-60b8b4-prices)
 ```
 
 For a composite key, give the values in key order like a csv line:

@@ -6,6 +6,18 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.5.3]
+
+### Added
+- `--format table` for `csvh diff` and `csvh trace`: a table of differences (docs/plan.md, 5a). One aligned row per change with `_op` and the table's columns (`trace` adds `_commit`, `_date`, `_delivery` in front). Inserts show the new row, deletes the old one; updates show the key and `old -> new` in the changed cells and leave the others empty. On a terminal each row has its operation's colour. `--cols` always keeps the key, the added and the changed columns; `trace` limits the table like the text (`--head`, default 27).
+- `--order desc|asc` for `csvh log` and `csvh trace`: newest (the default) or oldest first, in every format (docs/plan.md, 5a). `--head` still keeps the latest entries, and the changes of one commit keep their key order.
+
+### Changed
+- `csvh trace` lists newest first, like `log`, in every format; `--order asc` gives the old order. The examples show the new order.
+
+### Plugin
+- The `table` format of `diff` and `trace`, and `--order` of `log` and `trace`, are described.
+
 ## [0.5.2]
 
 ### Added

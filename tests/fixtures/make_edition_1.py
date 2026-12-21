@@ -27,7 +27,8 @@ VIEWS = {
     "log": ["log", "--changes", "--format", "json"],
     "diff": ["diff", "HEAD~3", "HEAD", "--format", "csv"],
     "timeline": ["timeline"],
-    "trace": ["trace", "--file", "keys.csv", "--format", "csv"],
+    # recorded oldest first, before --order (0.5.3) made newest first the default
+    "trace": ["trace", "--file", "keys.csv", "--format", "csv", "--order", "asc"],
     "delivery": ["delivery", "show", "{supplier-x}"],
     "compare": ["compare", "HEAD~1", "HEAD", "--format", "json"],
     "check": ["check"],

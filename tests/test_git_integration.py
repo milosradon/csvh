@@ -106,7 +106,7 @@ def test_log_show_trace_timeline(repo, run):
     (repo / ".csvh/inbox").mkdir(exist_ok=True)
     (repo / ".csvh/inbox/keys.csv").write_text("id\n1\n")
     tr = run("trace", "--file", "keys.csv")[1].splitlines()     # found in the inbox
-    assert len(tr) == 2 and "+ id=1" in tr[0] and "~ id=1  age: 10 -> 11" in tr[1]
+    assert len(tr) == 2 and "~ id=1  age: 10 -> 11" in tr[0] and "+ id=1" in tr[1]
     code, _, err = run("timeline", "-o", "tl.csv")
     assert code == 0 and "warning" not in err
     rows = (repo / ".csvh/out/tl.csv").read_text().splitlines()
@@ -132,8 +132,8 @@ def test_head_limits_log_and_trace(repo, run):
     assert len(run("log", "--head", "40")[1].splitlines()) == 32         # no note
     assert len(json.loads(run("log", "--format", "json")[1])) == 32      # json: all
     assert len(json.loads(run("log", "--format", "json", "--head", "3")[1])) == 3
-    tr = run("trace", "--key", "1")[1].splitlines()  # 31 changes, oldest first
-    assert len(tr) == 28 and "age: 13 -> 14" in tr[0] and "age: 39 -> 40" in tr[26]
+    tr = run("trace", "--key", "1")[1].splitlines()  # 31 changes, newest first
+    assert len(tr) == 28 and "age: 39 -> 40" in tr[0] and "age: 13 -> 14" in tr[26]
     assert tr[27] == "\u2026 4 older changes not shown (--head all shows them)"
     assert len(run("trace", "--key", "1", "--head", "all")[1].splitlines()) == 31
     assert run("trace", "--key", "1", "--format", "csv", "--head", "0")[1].count("\n") == 1
@@ -171,13 +171,57 @@ def test_cols_limits_the_table_format(repo, run):
     code, _, err = run("show", "--format", "table")
     assert code == 1 and "git config csvh.cols is not a count or 'fit' or 'all'" in err
 
+
+def test_table_of_differences(repo, run):
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;;20\n3;c;30\n")
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
+    (repo / "data/people.csv").write_text("id;name;age\n2;;20\n3;c;30\n")
+    git("commit", "--no-verify", "-qam", "drop 1", cwd=repo)
+    out = run("diff", "HEAD~2", "HEAD~1", "--format", "table")[1].splitlines()
+    assert out[0].split() == ["_op", "age", "id", "name"]
+    assert out[2] == "update  10 -> 11  1"              # unchanged cells stay empty
+    assert out[3] == "update            2   b -> ''"
+    assert out[4].split() == ["insert", "30", "3", "c"] and len(out) == 5
+    assert run("diff", "HEAD~2", "HEAD~1", "--format", "table", "--summary")[1] == "+1 -0 ~2\n"
+    out = run("trace", "--key", "1", "--format", "table")[1].splitlines()
+    assert out[0].split() == ["_commit", "_date", "_delivery", "_op", "age", "id", "name"]
+    assert [r.split()[-4:] for r in out[2:]] == \
+        [["delete", "11", "1", "a"], ["10", "->", "11", "1"], ["insert", "10", "1", "a"]]
+    out = run("trace", "--key", "1", "--format", "table", "--head", "1")[1].splitlines()
+    assert len(out) == 4 and out[3].startswith("\u2026 2 older changes not shown")
+    # --cols keeps the key, the added columns and the changed ones
+    out = run("diff", "HEAD~2", "HEAD~1", "--format", "table", "--cols", "0")[1].splitlines()
+    assert out[0].split() == ["_op", "age", "id", "name"]
+    out = run("diff", "HEAD~1", "HEAD", "--format", "table", "--cols", "0")[1].splitlines()
+    assert out[0].split() == ["_op", "id"] and out[2].split() == ["delete", "1"]
+
+
+def test_order_of_log_and_trace(repo, run):
+    (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;21\n")
+    git("commit", "--no-verify", "-qam", "edit", cwd=repo)
+    log = run("log", "--order", "asc")[1].splitlines()
+    assert "(create)" in log[0] and "edit" in log[2]
+    assert [i["subject"] for i in json.loads(run("log", "--format", "json", "--order", "asc",
+                                                 "--head", "2")[1])][1] == "edit"
+    tr = run("trace", "--key", "1", "--key", "2")[1].splitlines()      # desc by default
+    assert [t.split()[3:5] for t in tr] == \
+        [["~", "id=1"], ["~", "id=2"], ["+", "id=1"], ["+", "id=2"]]  # key order kept
+    tr = run("trace", "--key", "1", "--key", "2", "--order", "asc")[1].splitlines()
+    assert [t.split()[3:5] for t in tr] == \
+        [["+", "id=1"], ["+", "id=2"], ["~", "id=1"], ["~", "id=2"]]
+    tr = run("trace", "--key", "1", "--order", "asc", "--head", "1")[1].splitlines()
+    assert "age: 10 -> 11" in tr[0] and tr[1].startswith("\u2026 1 older change")
+    rows = run("trace", "--key", "1", "--format", "csv", "--order", "asc")[1].splitlines()
+    assert rows[1].split(";")[3] == "insert" and rows[2].split(";")[3] == "update"
+
+
 def test_trace_by_key(repo, run, monkeypatch):
     (repo / "data/people.csv").write_text("id;name;age\n1;a;11\n2;b;20\n3;c;30\n")
     git("commit", "--no-verify", "-qam", "edit", cwd=repo)
     code, out, err = run("trace", "--key", "1")
     assert code == 0, err
     tr = out.splitlines()
-    assert len(tr) == 2 and "+ id=1" in tr[0] and "~ id=1  age: 10 -> 11" in tr[1]
+    assert len(tr) == 2 and "~ id=1  age: 10 -> 11" in tr[0] and "+ id=1" in tr[1]
     assert len(run("trace", "--key", "1", "--key", "3")[1].splitlines()) == 3
     assert len(run("trace", "--key", "1", "HEAD~1")[1].splitlines()) == 1  # with a revision
     code, _, err = run("trace")
