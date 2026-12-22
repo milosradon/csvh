@@ -838,7 +838,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = cmd("create", cmd_create, "define a new, empty table; fill it with a delivery")
     s.add_argument("file", help="the table's csv file; it must not exist yet")
-    s.add_argument("--key", help="comma separated key column(s)")
+    s.add_argument("-k", "--key", help="comma separated key column(s)")
     cols = s.add_mutually_exclusive_group(required=True)
     cols.add_argument("--columns", metavar="C,...", help="comma separated column names")
     cols.add_argument("--like", metavar="FILE",
@@ -981,7 +981,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = cmd("trace", cmd_trace, "history of particular rows, given by --key or --file")
     table(s)
-    s.add_argument("--key", action="append", default=[], metavar="VALUE",
+    s.add_argument("-k", "--key", action="append", default=[], metavar="VALUE",
                    help="key of one row (repeatable); for a composite key the values in "
                         "key order, separated by ';', e.g. --key 'ZH;A-100'")
     s.add_argument("--file", help="csv with the key columns ('-' for stdin; a relative "

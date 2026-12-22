@@ -35,7 +35,7 @@ def test_create(repo, run):
 
 def test_create_like(repo, run):
     (repo / "ex.csv").write_text("sku;Pr\xe4is\nA;1\n", encoding="cp1252")
-    code, _, err = run("create", "p.csv", "--key", "sku", "--like", "ex.csv")
+    code, _, err = run("create", "p.csv", "-k", "sku", "--like", "ex.csv")
     assert code == 1 and "--encoding" in err
     code, out, err = run("create", "p.csv", "--key", "sku", "--like", "ex.csv",
                          "--encoding", "cp1252")
@@ -203,7 +203,7 @@ def test_order_of_log_and_trace(repo, run):
     assert "(create)" in log[0] and "edit" in log[2]
     assert [i["subject"] for i in json.loads(run("log", "--format", "json", "--order", "asc",
                                                  "--head", "2")[1])][1] == "edit"
-    tr = run("trace", "--key", "1", "--key", "2")[1].splitlines()      # desc by default
+    tr = run("trace", "-k", "1", "-k", "2")[1].splitlines()      # desc by default
     assert [t.split()[3:5] for t in tr] == \
         [["~", "id=1"], ["~", "id=2"], ["+", "id=1"], ["+", "id=2"]]  # key order kept
     tr = run("trace", "--key", "1", "--key", "2", "--order", "asc")[1].splitlines()

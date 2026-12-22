@@ -95,7 +95,7 @@ driver.
 
 ## trace
 
-The history of particular rows, named by `--key` (repeatable) or by a key
+The history of particular rows, named by `--key` (or `-k`, repeatable) or by a key
 file. For a composite key, give the values in key order as a csv line:
 `--key 'ZH;A-100'` (quote it for the shell). Many keys go in a csv with the
 key columns: `--file keys.csv` (kept in `.csvh/inbox/`), or `--file -` for

@@ -557,7 +557,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | setup | `csvh init` | set up csvh and `install`: in a git work tree prepare `.csvh/` (ignore file, inbox); elsewhere create a standalone repository with its git dir in `.csvh/git` |
 | | `csvh git <args>` | run git on csvh's repository (needed in standalone mode) |
 | | `csvh install` | once per clone: filter, diff and merge drivers, hooks (pre-commit, pre-push, post-checkout/post-merge for sharded tables) |
-| tables | `csvh create <path> --key … (--columns C,… \| --like F [--encoding ENC]) [--name N] [--storage file\|sharded] [--keep-originals]` | define an empty table (see 4b); fill it with a delivery |
+| tables | `csvh create <path> -k/--key … (--columns C,… \| --like F [--encoding ENC]) [--name N] [--storage file\|sharded] [--keep-originals]` | define an empty table (see 4b); fill it with a delivery |
 | | `csvh rm -t T` | stop tracking it (the csv stays) |
 | | `csvh mv -t T <newpath>` | move or rename the working file, in one commit |
 | | `csvh tables` | list tables with path, key, storage and options |
@@ -575,7 +575,7 @@ Commands that act on one table take `-t/--table` (default: the only table). View
 | | `csvh log -t T [A..B] [--changes] [--head N] [--order desc\|asc]` | commits: deliveries (patches included) and hand edits, with row counts |
 | | `csvh diff -t T [A [B]] [--summary] [--format text\|csv\|json\|table]` | difference between states; `git diff` shows the text form through the driver |
 | | `csvh delivery show <id>` | rebuild a delivered change set |
-| | `csvh trace -t T [--key VALUE…] [--file keys.csv] [A..B] [--encoding ENC] [--head N] [--order desc\|asc] [--format text\|csv\|json\|table]` | history of the given rows |
+| | `csvh trace -t T [-k/--key VALUE…] [--file keys.csv] [A..B] [--encoding ENC] [--head N] [--order desc\|asc] [--format text\|csv\|json\|table]` | history of the given rows |
 | | `csvh timeline -t T [A..B]` | whole history as one csv of row versions |
 | | `csvh compare -t T A B` | compare two histories, see below |
 | | `csvh history export [-t T]` | the history as a plan file (see 5c) |

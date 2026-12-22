@@ -6,6 +6,14 @@ Until 1.0.0, the repository edition stays 1 (docs/plan.md, 13). Changes that wou
 
 ## [Unreleased]
 
+## [0.5.4]
+
+### Added
+- `-k` as the short form of `--key` in `csvh create` and `csvh trace` (docs/plan.md, 11).
+
+### Plugin
+- `-k` is mentioned with `csvh trace --key`.
+
 ## [0.5.3]
 
 ### Added
